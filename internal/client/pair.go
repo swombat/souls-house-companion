@@ -98,12 +98,17 @@ func pairLabel(mountpoint string) string {
 	if mountpoint == "/" || mountpoint == "/System/Volumes/Data" {
 		return "Main disk"
 	}
+	// Handle Windows drive roots (e.g. C:\) and folder paths (C:\Users\Me\Docs).
+	normalized := strings.ReplaceAll(mountpoint, "\\", "/")
+	if len(normalized) >= 2 && normalized[1] == ':' && strings.Trim(normalized[2:], "/") == "" {
+		return strings.ToUpper(normalized[:2])
+	}
 	label := strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return -1
 		}
 		return r
-	}, path.Base(mountpoint))
+	}, path.Base(normalized))
 	for len(label) > 100 { // house limit is 100 bytes; cut on a rune boundary
 		_, size := utf8.DecodeLastRuneInString(label)
 		label = label[:len(label)-size]
