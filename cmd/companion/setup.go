@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/swombat/souls-house-companion/internal/client"
@@ -298,7 +297,7 @@ func setupCommand(ctx context.Context, home string, args []string, d setupDeps) 
 			return err
 		}
 		if err := d.platform.startService(unit); err != nil {
-			marker, markerErr := os.OpenFile(filepath.Join(absDir, "paused"), os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
+			marker, markerErr := openNoFollow(filepath.Join(absDir, "paused"), os.O_CREATE|os.O_WRONLY, 0600)
 			if markerErr == nil {
 				markerErr = marker.Sync()
 				marker.Close()

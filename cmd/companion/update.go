@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/swombat/souls-house-companion/internal/client"
@@ -274,15 +273,12 @@ func acquireUpgradeLock(installDir string) (*os.File, error) {
 		return nil, err
 	}
 	lockPath := filepath.Join(installDir, ".souls-house-upgrade.lock")
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	f, err := openNoFollow(lockPath, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := lockExclusiveNonBlock(f); err != nil {
 		f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
-			return nil, newUserError("companion upgrade: another upgrade is already in progress", err)
-		}
 		return nil, err
 	}
 	return f, nil
