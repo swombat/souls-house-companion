@@ -23,10 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"syscall"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -216,36 +213,6 @@ func strictDecode(data []byte, v any) error {
 	return nil
 }
 
-func readPrivate(path string) ([]byte, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 || st.Size() > maxLocalFile {
-		return nil, errors.New("private regular file required")
-	}
-	if stat, ok := st.Sys().(*syscall.Stat_t); !ok || stat.Uid != uint32(os.Geteuid()) {
-		return nil, errors.New("file has wrong owner")
-	}
-	return io.ReadAll(io.LimitReader(f, maxLocalFile+1))
-}
-
-func privateDir(dir string) error {
-	st, err := os.Lstat(dir)
-	if err != nil {
-		return err
-	}
-	if !st.IsDir() || st.Mode().Perm()&0077 != 0 {
-		return errors.New("private directory required")
-	}
-	if stat, ok := st.Sys().(*syscall.Stat_t); !ok || stat.Uid != uint32(os.Geteuid()) {
-		return errors.New("directory has wrong owner")
-	}
-	return nil
-}
-
 func writePrivate(dir, name string, data []byte) error {
 	if err := privateDir(dir); err != nil {
 		return err
@@ -280,7 +247,7 @@ type AuditEntry struct {
 }
 
 func appendAudit(dir string, e AuditEntry) {
-	f, err := os.OpenFile(filepath.Join(dir, AuditFile), os.O_WRONLY|os.O_APPEND|os.O_CREATE|unix.O_NOFOLLOW, 0600)
+	f, err := openNoFollow(filepath.Join(dir, AuditFile), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0600)
 	if err != nil {
 		return
 	}
@@ -294,7 +261,7 @@ func appendAudit(dir string, e AuditEntry) {
 
 // LastAction reads the newest audit line, or nil.
 func LastAction(dir string) *AuditEntry {
-	f, err := os.OpenFile(filepath.Join(dir, AuditFile), os.O_RDONLY|unix.O_NOFOLLOW, 0)
+	f, err := openNoFollow(filepath.Join(dir, AuditFile), os.O_RDONLY, 0)
 	if err != nil {
 		return nil
 	}
