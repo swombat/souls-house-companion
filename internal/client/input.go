@@ -11,7 +11,19 @@ import (
 	"time"
 )
 
-func validDeadline(r Request, now time.Time) bool {
+// deadlineSkew is how far this device's clock may trail the house's before a
+// request's deadline reads as out of range. The house stamps deadlines with
+// its own clock; a Windows PC between time syncs, or a VM, can be seconds or
+// more behind. Run 2 (jXDqyj, 2 Dec 2026) saw a guest 1.1s behind refuse
+// every 30s read.
+const deadlineSkew = 60 * time.Second
+
+// localDeadline is the deadline this device works to for r. It is never later
+// than the operation's own maximum from now, so the skew allowance widens what
+// is accepted, not how long a worker can be held. ok is false when the
+// deadline has already passed here or lies beyond maximum+deadlineSkew; the
+// caller then fails that one operation, not the connection.
+func localDeadline(r Request, now time.Time) (deadline time.Time, ok bool) {
 	maximum := 31 * time.Second
 	switch r.Operation {
 	case "execute":
@@ -19,7 +31,11 @@ func validDeadline(r Request, now time.Time) bool {
 	case "desktop":
 		maximum = 121 * time.Second
 	}
-	return r.Deadline.After(now) && !r.Deadline.After(now.Add(maximum))
+	remaining := r.Deadline.Sub(now)
+	if remaining <= 0 || remaining > maximum+deadlineSkew {
+		return time.Time{}, false
+	}
+	return now.Add(min(remaining, maximum)), true
 }
 
 // Input downloads are consumed once. An ambiguous failure is never retried.

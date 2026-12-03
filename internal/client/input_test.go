@@ -72,9 +72,45 @@ func TestInputPauseAndMalformedMetadataNeverFetch(t *testing.T) {
 
 func TestExecuteDeadlineDoesNotWidenFileDeadline(t *testing.T) {
 	now := time.Now()
-	if !validDeadline(Request{Operation: "execute", Deadline: now.Add(300 * time.Second)}, now) ||
-		validDeadline(Request{Operation: "write", Deadline: now.Add(300 * time.Second)}, now) ||
-		validDeadline(Request{Operation: "execute", Deadline: now.Add(302 * time.Second)}, now) {
-		t.Fatal("operation deadline bounds incorrect")
+	if d, ok := localDeadline(Request{Operation: "execute", Deadline: now.Add(300 * time.Second)}, now); !ok || !d.Equal(now.Add(300*time.Second)) {
+		t.Fatal("execute deadline within bound changed")
+	}
+	if _, ok := localDeadline(Request{Operation: "write", Deadline: now.Add(300 * time.Second)}, now); ok {
+		t.Fatal("execute-length deadline accepted for a file operation")
+	}
+	if _, ok := localDeadline(Request{Operation: "execute", Deadline: now.Add(301*time.Second + deadlineSkew + time.Second)}, now); ok {
+		t.Fatal("execute deadline beyond bound and skew accepted")
+	}
+}
+
+// The house stamps deadlines with its own clock. A device whose clock trails
+// it by a little sees a 30s read as 31.1s away; that must run, but only for
+// the operation's own maximum. Run 2 on Windows (jXDqyj, 2 Dec 2026) refused
+// every read 1.1s behind.
+func TestDeadlineToleratesClockSkewWithoutWideningWork(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		operation string
+		maximum   time.Duration
+	}{{"read", 31 * time.Second}, {"desktop", 121 * time.Second}, {"execute", 301 * time.Second}} {
+		behind := Request{Operation: tc.operation, Deadline: now.Add(tc.maximum + 1100*time.Millisecond)}
+		d, ok := localDeadline(behind, now)
+		if !ok {
+			t.Fatalf("%s: deadline 1.1s past the maximum refused", tc.operation)
+		}
+		if !d.Equal(now.Add(tc.maximum)) {
+			t.Fatalf("%s: skewed deadline worked to %v, want the maximum %v", tc.operation, d.Sub(now), tc.maximum)
+		}
+		if _, ok := localDeadline(Request{Operation: tc.operation, Deadline: now.Add(tc.maximum + deadlineSkew)}, now); !ok {
+			t.Fatalf("%s: deadline at the edge of the skew allowance refused", tc.operation)
+		}
+		if _, ok := localDeadline(Request{Operation: tc.operation, Deadline: now.Add(tc.maximum + deadlineSkew + time.Millisecond)}, now); ok {
+			t.Fatalf("%s: deadline past the skew allowance accepted", tc.operation)
+		}
+	}
+	for _, past := range []time.Duration{0, -time.Second} {
+		if _, ok := localDeadline(Request{Operation: "read", Deadline: now.Add(past)}, now); ok {
+			t.Fatalf("deadline %v from now accepted", past)
+		}
 	}
 }

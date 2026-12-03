@@ -399,3 +399,94 @@ func TestSilentSocketIsTreatedAsDeadButPingsKeepItAlive(t *testing.T) {
 		})
 	}
 }
+
+// A deadline out of range by this device's clock fails that operation and
+// leaves the connection up. Before, it returned ErrTransport, so a device a
+// second behind the house dropped and redialled on every operation.
+func TestOutOfRangeDeadlineFailsOneOperationNotTheConnection(t *testing.T) {
+	type outcome struct{ errorCode, body string }
+	var mu sync.Mutex
+	results := map[string]outcome{}
+	allDone := make(chan struct{})
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/companion/session":
+			json.NewEncoder(w).Encode(map[string]any{"device_id": "device", "device_credential": "shcd_next",
+				"cable_ticket": "synthetic-ticket", "revision": 1, "policy": policy.Policy{}})
+		case r.URL.Path == "/cable":
+			ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"actioncable-v1-json"}})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer ws.CloseNow()
+			ctx, stop := context.WithTimeout(r.Context(), 3*time.Second)
+			defer stop()
+			if _, _, err := ws.Read(ctx); err != nil {
+				t.Error(err)
+				return
+			}
+			write := func(v any) {
+				b, _ := json.Marshal(map[string]any{"message": v})
+				if err := ws.Write(ctx, websocket.MessageText, b); err != nil {
+					t.Error(err)
+				}
+			}
+			now := time.Now()
+			write(Request{Type: "ready", DeviceID: "device", Epoch: "epoch"})
+			for id, deadline := range map[string]time.Time{
+				"past":   now.Add(-time.Second),
+				"far":    now.Add(31*time.Second + deadlineSkew + time.Minute),
+				"behind": now.Add(31*time.Second + 1100*time.Millisecond), // device 1.1s behind the house
+			} {
+				write(Request{Type: "request", ID: id, DeviceID: "device", Epoch: "epoch", Revision: 1,
+					Deadline: deadline, Operation: "read", Arguments: json.RawMessage(`{}`)})
+			}
+			select {
+			case <-allDone:
+			case <-ctx.Done():
+				t.Error("not every operation reported on the one connection")
+			}
+		case strings.HasPrefix(r.URL.Path, "/api/v1/companion/operations/") && strings.HasSuffix(r.URL.Path, "/result"):
+			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/companion/operations/"), "/result")
+			body, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			results[id] = outcome{r.Header.Get("X-Companion-Error"), string(body)}
+			if len(results) == 3 {
+				close(allDone)
+			}
+			mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+		default:
+			t.Errorf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	var handled sync.Map
+	c := New(handlerFunc(func(ctx context.Context, r Request, _ policy.Policy) ([]byte, string, error) {
+		handled.Store(r.ID, true)
+		if d, ok := ctx.Deadline(); !ok || time.Until(d) > 31*time.Second {
+			t.Errorf("%s worked to %v, beyond the read maximum", r.ID, time.Until(d))
+		}
+		return []byte("fixture bytes"), "binary", nil
+	}))
+	tlsClient(c, server)
+	c.Save = func(State) error { return nil }
+	ctx, stop := context.WithTimeout(context.Background(), 4*time.Second)
+	defer stop()
+	state := State{URL: server.URL, DeviceID: "device", Credential: "shcd_old"}
+	_ = c.RunOnce(ctx, &state)
+	mu.Lock()
+	defer mu.Unlock()
+	for _, id := range []string{"past", "far"} {
+		if got := results[id]; got.errorCode != "failed" || got.body != "" {
+			t.Fatalf("%s: got %+v, want an empty failed result", id, got)
+		}
+		if _, ran := handled.Load(id); ran {
+			t.Fatalf("%s: out-of-range operation reached the handler", id)
+		}
+	}
+	if got := results["behind"]; got.errorCode != "" || got.body != "fixture bytes" {
+		t.Fatalf("skewed operation: got %+v, want delivered bytes", got)
+	}
+}
