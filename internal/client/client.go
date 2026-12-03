@@ -272,6 +272,7 @@ func (c *Client) runOnce(ctx context.Context, state *State, shutdownGrace time.D
 		}()
 	}
 	seen := make(map[string]bool)
+	refusalSlot := make(chan struct{}, refusalReports)
 	var epoch string
 	idleLimit := c.IdleLimit
 	if idleLimit <= 0 {
@@ -354,10 +355,21 @@ func (c *Client) runOnce(ctx context.Context, state *State, shutdownGrace time.D
 			// between this device and the house, not a broken connection.
 			// Refuse this operation only; dropping the socket would make
 			// every later operation reconnect and fail the same way.
-			// Like capacity refusals, report synchronously and briefly.
-			reportCtx, stop := context.WithTimeout(ctx, deadlineRefusalReport)
-			c.result(reportCtx, connectionState, request, nil, "json", errDeadline)
-			stop()
+			// The report runs off this loop, so a stalled POST cannot delay
+			// reading a pause or revoke. Reports in flight are bounded: past
+			// refusalReports, a refusal goes unreported and the house
+			// times the operation out itself. Cancelling ctx (pause, revoke,
+			// exit) cancels the report.
+			select {
+			case refusalSlot <- struct{}{}:
+				go func(request Request) {
+					defer func() { <-refusalSlot }()
+					reportCtx, stop := context.WithTimeout(ctx, deadlineRefusalReport)
+					defer stop()
+					c.result(reportCtx, connectionState, request, nil, "json", errDeadline)
+				}(request)
+			default:
+			}
 			continue
 		}
 		request.Deadline = deadline
@@ -420,6 +432,9 @@ var errDeadline = errors.New("companion operation deadline out of range")
 // deadlineRefusalReport bounds the synchronous report of a deadline refusal,
 // which has no usable deadline of its own.
 const deadlineRefusalReport = 5 * time.Second
+
+// refusalReports bounds deadline-refusal reports in flight on one connection.
+const refusalReports = 4
 
 // ErrorClassifier is optionally implemented by a Handler to name why an
 // operation was refused. Only the fixed codes in safeErrorCodes ever leave the

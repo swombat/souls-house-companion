@@ -87,30 +87,45 @@ func TestExecuteDeadlineDoesNotWidenFileDeadline(t *testing.T) {
 // it by a little sees a 30s read as 31.1s away; that must run, but only for
 // the operation's own maximum. Run 2 on Windows (jXDqyj, 2 Dec 2026) refused
 // every read 1.1s behind.
-func TestDeadlineToleratesClockSkewWithoutWideningWork(t *testing.T) {
+func TestReadOnlyDeadlinesTolerateClockSkewWithoutWideningWork(t *testing.T) {
 	now := time.Now()
-	for _, tc := range []struct {
-		operation string
-		maximum   time.Duration
-	}{{"read", 31 * time.Second}, {"desktop", 121 * time.Second}, {"execute", 301 * time.Second}} {
-		behind := Request{Operation: tc.operation, Deadline: now.Add(tc.maximum + 1100*time.Millisecond)}
-		d, ok := localDeadline(behind, now)
+	for _, operation := range []string{"read", "stat", "list", "search"} {
+		d, ok := localDeadline(Request{Operation: operation, Deadline: now.Add(31100 * time.Millisecond)}, now)
 		if !ok {
-			t.Fatalf("%s: deadline 1.1s past the maximum refused", tc.operation)
+			t.Fatalf("%s: 30s deadline from a house 1.1s ahead refused", operation)
 		}
-		if !d.Equal(now.Add(tc.maximum)) {
-			t.Fatalf("%s: skewed deadline worked to %v, want the maximum %v", tc.operation, d.Sub(now), tc.maximum)
+		if !d.Equal(now.Add(31 * time.Second)) {
+			t.Fatalf("%s: skewed deadline worked to %v, want the 31s maximum", operation, d.Sub(now))
 		}
-		if _, ok := localDeadline(Request{Operation: tc.operation, Deadline: now.Add(tc.maximum + deadlineSkew)}, now); !ok {
-			t.Fatalf("%s: deadline at the edge of the skew allowance refused", tc.operation)
+		if _, ok := localDeadline(Request{Operation: operation, Deadline: now.Add(31*time.Second + deadlineSkew)}, now); !ok {
+			t.Fatalf("%s: deadline at the edge of the skew allowance refused", operation)
 		}
-		if _, ok := localDeadline(Request{Operation: tc.operation, Deadline: now.Add(tc.maximum + deadlineSkew + time.Millisecond)}, now); ok {
-			t.Fatalf("%s: deadline past the skew allowance accepted", tc.operation)
+		if _, ok := localDeadline(Request{Operation: operation, Deadline: now.Add(31*time.Second + deadlineSkew + time.Millisecond)}, now); ok {
+			t.Fatalf("%s: deadline past the skew allowance accepted", operation)
 		}
 	}
 	for _, past := range []time.Duration{0, -time.Second} {
 		if _, ok := localDeadline(Request{Operation: "read", Deadline: now.Add(past)}, now); ok {
 			t.Fatalf("deadline %v from now accepted", past)
+		}
+	}
+}
+
+// A behind clock can make a delayed request look live after the house has
+// given up on it. For an operation that changes this device, that is a change
+// the house never sees confirmed, so mutations get no allowance.
+func TestMutatingOperationsGetNoSkewAllowance(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		operation string
+		maximum   time.Duration
+	}{{"write", 31 * time.Second}, {"mkdir", 31 * time.Second}, {"rename", 31 * time.Second}, {"move", 31 * time.Second},
+		{"copy", 31 * time.Second}, {"trash", 31 * time.Second}, {"desktop", 121 * time.Second}, {"execute", 301 * time.Second}} {
+		if _, ok := localDeadline(Request{Operation: tc.operation, Deadline: now.Add(tc.maximum)}, now); !ok {
+			t.Fatalf("%s: deadline at its maximum refused", tc.operation)
+		}
+		if _, ok := localDeadline(Request{Operation: tc.operation, Deadline: now.Add(tc.maximum + time.Millisecond)}, now); ok {
+			t.Fatalf("%s: deadline past its maximum accepted", tc.operation)
 		}
 	}
 }
