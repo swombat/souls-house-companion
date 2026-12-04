@@ -503,6 +503,7 @@ func TestOutOfRangeDeadlineFailsOneOperationNotTheConnection(t *testing.T) {
 // report must be cancelled with it.
 func TestStalledRefusalReportDoesNotDelayPause(t *testing.T) {
 	reportCancelled := make(chan struct{})
+	reportReached := make(chan struct{})
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/api/v1/companion/session":
@@ -528,10 +529,16 @@ func TestStalledRefusalReportDoesNotDelayPause(t *testing.T) {
 			write(Request{Type: "ready", DeviceID: "device", Epoch: "epoch"})
 			write(Request{Type: "request", ID: "past", DeviceID: "device", Epoch: "epoch", Revision: 1,
 				Deadline: time.Now().Add(-time.Second), Operation: "read", Arguments: json.RawMessage(`{}`)})
-			time.Sleep(100 * time.Millisecond) // let the refusal report reach its stall
+			select { // send the pause only once the refusal report is stalled
+			case <-reportReached:
+			case <-ctx.Done():
+				t.Error("refusal report never reached the server")
+				return
+			}
 			write(Request{Type: "pause", DeviceID: "device", Epoch: "epoch"})
 			<-ctx.Done()
 		case r.URL.Path == "/api/v1/companion/operations/past/result":
+			close(reportReached)
 			<-r.Context().Done() // stall until the client gives up
 			close(reportCancelled)
 		default:
