@@ -399,3 +399,165 @@ func TestSilentSocketIsTreatedAsDeadButPingsKeepItAlive(t *testing.T) {
 		})
 	}
 }
+
+// A deadline out of range by this device's clock fails that operation and
+// leaves the connection up. Before, it returned ErrTransport, so a device a
+// second behind the house dropped and redialled on every operation.
+func TestOutOfRangeDeadlineFailsOneOperationNotTheConnection(t *testing.T) {
+	type outcome struct{ errorCode, body string }
+	var mu sync.Mutex
+	results := map[string]outcome{}
+	allDone := make(chan struct{})
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/companion/session":
+			json.NewEncoder(w).Encode(map[string]any{"device_id": "device", "device_credential": "shcd_next",
+				"cable_ticket": "synthetic-ticket", "revision": 1, "policy": policy.Policy{}})
+		case r.URL.Path == "/cable":
+			ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"actioncable-v1-json"}})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer ws.CloseNow()
+			ctx, stop := context.WithTimeout(r.Context(), 3*time.Second)
+			defer stop()
+			if _, _, err := ws.Read(ctx); err != nil {
+				t.Error(err)
+				return
+			}
+			write := func(v any) {
+				b, _ := json.Marshal(map[string]any{"message": v})
+				if err := ws.Write(ctx, websocket.MessageText, b); err != nil {
+					t.Error(err)
+				}
+			}
+			now := time.Now()
+			write(Request{Type: "ready", DeviceID: "device", Epoch: "epoch"})
+			// Production values: the house sends 30s, and this device is
+			// 1.1s behind it. The valid read goes last, so it proves the
+			// refusals before it left the socket up.
+			for _, op := range []struct {
+				id, operation string
+				deadline      time.Time
+			}{
+				{"past", "read", now.Add(-time.Second)},
+				{"far", "read", now.Add(31*time.Second + deadlineSkew + time.Minute)},
+				{"mutation", "rename", now.Add(30*time.Second + 1100*time.Millisecond)},
+				{"behind", "read", now.Add(30*time.Second + 1100*time.Millisecond)},
+			} {
+				write(Request{Type: "request", ID: op.id, DeviceID: "device", Epoch: "epoch", Revision: 1,
+					Deadline: op.deadline, Operation: op.operation, Arguments: json.RawMessage(`{}`)})
+			}
+			select {
+			case <-allDone:
+			case <-ctx.Done():
+				t.Error("not every operation reported on the one connection")
+			}
+		case strings.HasPrefix(r.URL.Path, "/api/v1/companion/operations/") && strings.HasSuffix(r.URL.Path, "/result"):
+			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/companion/operations/"), "/result")
+			body, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			results[id] = outcome{r.Header.Get("X-Companion-Error"), string(body)}
+			if len(results) == 4 {
+				close(allDone)
+			}
+			mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+		default:
+			t.Errorf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	var handled sync.Map
+	c := New(handlerFunc(func(ctx context.Context, r Request, _ policy.Policy) ([]byte, string, error) {
+		handled.Store(r.ID, true)
+		if d, ok := ctx.Deadline(); !ok || time.Until(d) > 31*time.Second {
+			t.Errorf("%s worked to %v, beyond the read maximum", r.ID, time.Until(d))
+		}
+		return []byte("fixture bytes"), "binary", nil
+	}))
+	tlsClient(c, server)
+	c.Save = func(State) error { return nil }
+	ctx, stop := context.WithTimeout(context.Background(), 4*time.Second)
+	defer stop()
+	state := State{URL: server.URL, DeviceID: "device", Credential: "shcd_old"}
+	_ = c.RunOnce(ctx, &state)
+	mu.Lock()
+	defer mu.Unlock()
+	for _, id := range []string{"past", "far", "mutation"} {
+		if got := results[id]; got.errorCode != "failed" || got.body != "" {
+			t.Fatalf("%s: got %+v, want an empty failed result", id, got)
+		}
+		if _, ran := handled.Load(id); ran {
+			t.Fatalf("%s: out-of-range operation reached the handler", id)
+		}
+	}
+	if got := results["behind"]; got.errorCode != "" || got.body != "fixture bytes" {
+		t.Fatalf("skewed operation: got %+v, want delivered bytes", got)
+	}
+}
+
+// A refusal report whose POST stalls must not hold up the read loop: a pause
+// or revoke frame behind it has to end the connection at once, and the stalled
+// report must be cancelled with it.
+func TestStalledRefusalReportDoesNotDelayPause(t *testing.T) {
+	reportCancelled := make(chan struct{})
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/companion/session":
+			json.NewEncoder(w).Encode(map[string]any{"device_id": "device", "device_credential": "shcd_next",
+				"cable_ticket": "synthetic-ticket", "revision": 1, "policy": policy.Policy{}})
+		case r.URL.Path == "/cable":
+			ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"actioncable-v1-json"}})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer ws.CloseNow()
+			ctx, stop := context.WithTimeout(r.Context(), 3*time.Second)
+			defer stop()
+			if _, _, err := ws.Read(ctx); err != nil {
+				t.Error(err)
+				return
+			}
+			write := func(v any) {
+				b, _ := json.Marshal(map[string]any{"message": v})
+				ws.Write(ctx, websocket.MessageText, b)
+			}
+			write(Request{Type: "ready", DeviceID: "device", Epoch: "epoch"})
+			write(Request{Type: "request", ID: "past", DeviceID: "device", Epoch: "epoch", Revision: 1,
+				Deadline: time.Now().Add(-time.Second), Operation: "read", Arguments: json.RawMessage(`{}`)})
+			time.Sleep(100 * time.Millisecond) // let the refusal report reach its stall
+			write(Request{Type: "pause", DeviceID: "device", Epoch: "epoch"})
+			<-ctx.Done()
+		case r.URL.Path == "/api/v1/companion/operations/past/result":
+			<-r.Context().Done() // stall until the client gives up
+			close(reportCancelled)
+		default:
+			t.Errorf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	c := New(handlerFunc(func(context.Context, Request, policy.Policy) ([]byte, string, error) {
+		t.Error("refused operation reached the handler")
+		return nil, "json", nil
+	}))
+	tlsClient(c, server)
+	c.Save = func(State) error { return nil }
+	ctx, stop := context.WithTimeout(context.Background(), 4*time.Second)
+	defer stop()
+	state := State{URL: server.URL, DeviceID: "device", Credential: "shcd_old"}
+	started := time.Now()
+	if err := c.RunOnce(ctx, &state); !errors.Is(err, ErrTransport) {
+		t.Fatalf("pause ended the connection with %v, want ErrTransport", err)
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("pause took %v to end the connection behind a stalled refusal report", elapsed)
+	}
+	select {
+	case <-reportCancelled:
+	case <-time.After(time.Second):
+		t.Fatal("stalled refusal report outlived the connection")
+	}
+}
