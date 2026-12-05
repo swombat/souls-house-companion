@@ -257,7 +257,7 @@ func createChildControls(hwnd, hInst uintptr) {
 	ui.btnBrowser = createControl(hwnd, hInst, "BUTTON", "Open in browser", wsTabStop, 0, 440, 308, 140, 30, idOpenBrowser, ui.font)
 
 	ui.btnPause = createControl(hwnd, hInst, "BUTTON", "Pause", wsTabStop, 0, 20, 372, 120, 32, idPauseBtn, ui.font)
-	ui.btnDisconn = createControl(hwnd, hInst, "BUTTON", "Disconnect", wsTabStop, 0, 152, 372, 120, 32, idDisconnect, ui.font)
+	ui.btnDisconn = createControl(hwnd, hInst, "BUTTON", "Disconnect", wsTabStop, 0, 152, 372, 150, 32, idDisconnect, ui.font)
 	createControl(hwnd, hInst, "BUTTON", "Quit", wsTabStop, 0, 460, 372, 120, 32, idQuitBtn, ui.font)
 }
 
@@ -295,6 +295,8 @@ func (a *appController) refreshWindowControls() {
 	pairing := a.pairing
 	paired := a.paired
 	paused := a.paused
+	revokePending := a.revokePending
+	disconnecting := a.disconnecting
 	houseURL := a.houseURL
 	a.mu.Unlock()
 
@@ -308,14 +310,24 @@ func (a *appController) refreshWindowControls() {
 		_, _, _ = procSendMessageW.Call(ui.listFolders, lbAddString, 0, uintptr(unsafe.Pointer(p)))
 	}
 	setText(ui.lblPair, pairStatus)
-	setEnabled(ui.btnPair, !pairing && len(folders) > 0)
+	setEnabled(ui.editURL, !paired && !pairing)
+	setEnabled(ui.btnPair, !paired && !pairing && !revokePending && len(folders) > 0)
 	setEnabled(ui.btnBrowser, pairURL != "")
-	setEnabled(ui.btnPause, paired)
-	setEnabled(ui.btnDisconn, paired)
-	if paused {
+	setEnabled(ui.btnPause, paired && !revokePending)
+	setEnabled(ui.btnDisconn, paired && !disconnecting)
+	if revokePending {
+		setText(ui.btnPause, "Paused")
+	} else if paused {
 		setText(ui.btnPause, "Resume")
 	} else {
 		setText(ui.btnPause, "Pause")
+	}
+	if disconnecting {
+		setText(ui.btnDisconn, "Disconnecting...")
+	} else if revokePending {
+		setText(ui.btnDisconn, "Retry Disconnect")
+	} else {
+		setText(ui.btnDisconn, "Disconnect")
 	}
 }
 

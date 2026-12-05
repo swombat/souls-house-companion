@@ -230,6 +230,32 @@ func runUninstall() error {
 	}
 	stopRunningApp(dir)
 
+	stateBase := os.Getenv("LOCALAPPDATA")
+	if stateBase == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			stateBase = filepath.Join(home, "AppData", "Local")
+		}
+	}
+	if stateBase != "" {
+		stateDir := filepath.Join(stateBase, "souls.house", "companion")
+		if _, err := os.Lstat(filepath.Join(stateDir, "state.json")); err == nil {
+			cliPath := filepath.Join(dir, cliExeName)
+			if _, err := os.Stat(cliPath); err == nil {
+				cmd := exec.Command(cliPath, "uninstall", "--user", "--state-dir", stateDir)
+				cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+				if out, err := cmd.CombinedOutput(); err != nil {
+					msg := strings.TrimSpace(string(out))
+					if msg != "" {
+						return fmt.Errorf("revoke device before uninstall: %s", msg)
+					}
+					return fmt.Errorf("revoke device before uninstall: %w", err)
+				}
+				_ = os.Remove(filepath.Join(stateDir, "paused"))
+				_ = os.Remove(filepath.Join(stateDir, "revoke-pending"))
+			}
+		}
+	}
+
 	if runKey, err := registry.OpenKey(registry.CURRENT_USER, runKeyPath, registry.SET_VALUE); err == nil {
 		_ = runKey.DeleteValue(runValueName)
 		runKey.Close()

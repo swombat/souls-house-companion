@@ -152,17 +152,27 @@ func (a *appController) updateTrayVisuals() {
 	if !a.trayReady.Load() {
 		return
 	}
-	status, mark, paused := a.snapshotVisualState()
+	status, mark, paired, paused, revokePending := a.snapshotVisualState()
 	systray.SetTooltip("souls.house companion — " + status)
 	systray.SetIcon(winres.RenderMarkICO(mark, true))
 	a.mu.Lock()
 	mp := a.mPause
 	a.mu.Unlock()
 	if mp != nil {
-		if paused {
-			mp.SetTitle("Resume")
+		if !paired || revokePending {
+			mp.Disable()
+			if revokePending {
+				mp.SetTitle("Paused")
+			} else {
+				mp.SetTitle("Pause")
+			}
 		} else {
-			mp.SetTitle("Pause")
+			mp.Enable()
+			if paused {
+				mp.SetTitle("Resume")
+			} else {
+				mp.SetTitle("Pause")
+			}
 		}
 	}
 }

@@ -568,3 +568,84 @@ func TestStalledRefusalReportDoesNotDelayPause(t *testing.T) {
 		t.Fatal("stalled refusal report outlived the connection")
 	}
 }
+
+func TestOnReadyFiresOnlyAfterValidReadyFrame(t *testing.T) {
+	var mode atomic.Int32
+	readyEntered := make(chan struct{})
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m := mode.Load()
+		switch {
+		case r.URL.Path == "/api/v1/companion/session":
+			if m == 0 {
+				http.Error(w, "down", http.StatusServiceUnavailable)
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"device_id": "device", "device_credential": "shcd_next",
+				"cable_ticket": "synthetic-ticket", "revision": 1, "policy": policy.Policy{}})
+		case r.URL.Path == "/cable":
+			ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"actioncable-v1-json"}})
+			if err != nil {
+				return
+			}
+			defer ws.CloseNow()
+			ctx, stop := context.WithTimeout(r.Context(), 2*time.Second)
+			defer stop()
+			if _, _, err := ws.Read(ctx); err != nil {
+				return
+			}
+			write := func(v any) {
+				b, _ := json.Marshal(map[string]any{"message": v})
+				_ = ws.Write(ctx, websocket.MessageText, b)
+			}
+			if m == 1 {
+				write(Request{Type: "ready", DeviceID: "device", Epoch: "epoch", Paused: true})
+				return
+			}
+			write(Request{Type: "ready", DeviceID: "device", Epoch: "epoch"})
+			if _, _, err := ws.Read(ctx); err != nil { // wait for ceiling report
+				return
+			}
+			<-readyEntered
+			write(Request{Type: "pause", DeviceID: "device", Epoch: "epoch"})
+		}
+	}))
+	defer server.Close()
+
+	var readyCalls atomic.Int32
+	c := New(handlerFunc(func(context.Context, Request, policy.Policy) ([]byte, string, error) {
+		return nil, "json", nil
+	}))
+	tlsClient(c, server)
+	c.Save = func(State) error { return nil }
+	c.OnReady = func() {
+		if readyCalls.Add(1) == 1 {
+			close(readyEntered)
+		}
+	}
+
+	state := State{URL: server.URL, DeviceID: "device", Credential: "shcd_old"}
+	ctx, stop := context.WithTimeout(context.Background(), 4*time.Second)
+	defer stop()
+
+	mode.Store(0)
+	if err := c.RunOnce(ctx, &state); err == nil {
+		t.Fatal("expected session failure")
+	}
+	if got := readyCalls.Load(); got != 0 {
+		t.Fatalf("OnReady called %d times on failed session, want 0", got)
+	}
+
+	mode.Store(1)
+	if err := c.RunOnce(ctx, &state); err == nil {
+		t.Fatal("expected paused ready failure")
+	}
+	if got := readyCalls.Load(); got != 0 {
+		t.Fatalf("OnReady called %d times on paused ready, want 0", got)
+	}
+
+	mode.Store(2)
+	_ = c.RunOnce(ctx, &state)
+	if got := readyCalls.Load(); got != 1 {
+		t.Fatalf("OnReady called %d times on valid ready, want 1", got)
+	}
+}

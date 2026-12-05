@@ -93,6 +93,9 @@ func lockStateFile(path string) (*os.File, error) {
 	return os.NewFile(uintptr(h), path), nil
 }
 
+// privateDirectory verifies that dir is a physical non-reparse directory owned
+// by the current process user (or BUILTIN\Administrators when running elevated).
+// Per-user read/write DACL isolation comes from %LOCALAPPDATA%.
 func privateDirectory(dir string) error {
 	p, err := windows.UTF16PtrFromString(dir)
 	if err != nil {
@@ -100,7 +103,7 @@ func privateDirectory(dir string) error {
 	}
 	h, err := windows.CreateFile(
 		p,
-		windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
 		nil,
 		windows.OPEN_EXISTING,
@@ -121,6 +124,29 @@ func privateDirectory(dir string) error {
 	if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 ||
 		info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
 		return errors.New("private state directory required")
+	}
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return errors.New("private state directory required")
+	}
+	owner, _, err := sd.Owner()
+	if err != nil || owner == nil {
+		return errors.New("private state directory required")
+	}
+	tok := windows.GetCurrentProcessToken()
+	tu, err := tok.GetTokenUser()
+	if err != nil || tu == nil || tu.User.Sid == nil {
+		return errors.New("private state directory required")
+	}
+	if !windows.EqualSid(owner, tu.User.Sid) {
+		adminSID, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+		if err != nil || !windows.EqualSid(owner, adminSID) {
+			return errors.New("private state directory required")
+		}
+		isAdmin, err := tok.IsMember(adminSID)
+		if err != nil || !isAdmin {
+			return errors.New("private state directory required")
+		}
 	}
 	return nil
 }
