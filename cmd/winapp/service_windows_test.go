@@ -220,8 +220,8 @@ func TestDisconnectRemainsPendingWhenStateSaveFails(t *testing.T) {
 
 	app.disconnect()
 	status, _, paired, paused, revPending := app.snapshotVisualState()
-	if !paired || !paused || !revPending || !strings.Contains(status, "Disconnect pending") {
-		t.Fatalf("expected Disconnect pending even when state.json save failed, got (%q, paired=%v, paused=%v, revPending=%v)", status, paired, paused, revPending)
+	if !paired || !paused || !revPending || !strings.Contains(status, "save failed") {
+		t.Fatalf("expected save-failed paused-for-this-run status when state.json save failed, got (%q, paired=%v, paused=%v, revPending=%v)", status, paired, paused, revPending)
 	}
 
 	// togglePause must NOT resume while revoke is pending in memory.
@@ -287,15 +287,15 @@ func TestTogglePauseFailsClosedWhenStateSaveFails(t *testing.T) {
 	// Pausing when disk save fails must stay paused in memory.
 	app.togglePause()
 	status, _, paired, paused, revPending := app.snapshotVisualState()
-	if !paired || !paused || revPending || status != "Paused" {
-		t.Fatalf("expected Paused when save fails on pause, got (%q, paired=%v, paused=%v, revPending=%v)", status, paired, paused, revPending)
+	if !paired || !paused || revPending || !strings.Contains(status, "save failed") {
+		t.Fatalf("expected Paused for this run (save failed) when save fails on pause, got (%q, paired=%v, paused=%v, revPending=%v)", status, paired, paused, revPending)
 	}
 
 	// Resuming while disk save still fails must remain paused.
 	app.togglePause()
 	status, _, paired, paused, revPending = app.snapshotVisualState()
-	if !paired || !paused || revPending || status != "Paused" {
-		t.Fatalf("expected Paused when save fails on resume, got (%q, paired=%v, paused=%v, revPending=%v)", status, paired, paused, revPending)
+	if !paired || !paused || revPending || !strings.Contains(status, "save failed") {
+		t.Fatalf("expected Paused for this run (save failed) when save fails on resume, got (%q, paired=%v, paused=%v, revPending=%v)", status, paired, paused, revPending)
 	}
 
 	// Once disk save succeeds, Resume clears pause.
@@ -306,4 +306,158 @@ func TestTogglePauseFailsClosedWhenStateSaveFails(t *testing.T) {
 		t.Fatalf("expected Connecting after successful resume, got (%q, paired=%v, paused=%v, revPending=%v)", status, paired, paused, revPending)
 	}
 	app.shutdown()
+}
+
+func TestSessionRefreshPreservesPendingRevokeAcrossRestart(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "companion")
+	folderDir := filepath.Join(t.TempDir(), "Shared")
+	if err := os.MkdirAll(folderDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	volumes.SetWindowsStateDir(stateDir)
+
+	sessionReached := make(chan struct{})
+	releaseSession := make(chan struct{})
+	var sessionOnce atomic.Bool
+	var sessionHits atomic.Int32
+	var allowRevoke atomic.Bool
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/companion/session":
+			sessionHits.Add(1)
+			if sessionOnce.CompareAndSwap(false, true) {
+				close(sessionReached)
+				<-releaseSession
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"device_id":         "dev-win",
+				"device_credential": "shcd_rotated_credential_12345678901234567890123",
+				"cable_ticket":      "ticket-1",
+				"revision":          1,
+				"policy":            policy.Policy{},
+			})
+		case "/api/v1/companion/revoke":
+			if !allowRevoke.Load() {
+				http.Error(w, "unreachable", http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer server.Close()
+
+	initial := client.State{
+		URL:        server.URL,
+		DeviceID:   "dev-win",
+		Credential: "shcd_initial_credential_12345678901234567890123",
+	}
+	if err := client.Save(stateDir, initial); err != nil {
+		t.Fatal(err)
+	}
+
+	app := newAppController(stateDir)
+	app.httpClient = server.Client()
+	if err := app.addFolder(folderDir); err != nil {
+		t.Fatal(err)
+	}
+
+	// Intercept RunOnce's post-session credential save so we know it ran after disconnect saved RevokePending.
+	rotatedSaved := make(chan struct{}, 1)
+	app.saveState = func(dir string, st client.State) error {
+		err := client.Save(dir, st)
+		if err == nil && st.Credential == "shcd_rotated_credential_12345678901234567890123" {
+			select {
+			case rotatedSaved <- struct{}{}:
+			default:
+			}
+		}
+		return err
+	}
+
+	app.startServiceLoop()
+	select {
+	case <-sessionReached:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for /session request")
+	}
+
+	// Trigger Disconnect while /session is in flight (house /revoke unreachable).
+	disconnectDone := make(chan struct{})
+	go func() {
+		app.disconnect()
+		close(disconnectDone)
+	}()
+
+	// Wait until Disconnect has durably saved RevokePending=true to state.json.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if st, err := client.Load(stateDir); err == nil && st.RevokePending && st.Paused {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	stBeforeRelease, err := client.Load(stateDir)
+	if err != nil || !stBeforeRelease.RevokePending || !stBeforeRelease.Paused {
+		t.Fatalf("expected RevokePending=true & Paused=true before releasing /session, got %+v (err=%v)", stBeforeRelease, err)
+	}
+
+	// Release /session response so RunOnce saves the rotated credential from its stale snapshot.
+	close(releaseSession)
+	<-disconnectDone
+	select {
+	case <-rotatedSaved:
+	case <-time.After(500 * time.Millisecond):
+		// If context cancellation aborted /session before RunOnce reached c.Save,
+		// deterministically invoke saveSessionState with a stale rotated snapshot
+		// (Paused=false, RevokePending=false) to prove it cannot overwrite Disconnect.
+		stale := initial
+		stale.Credential = "shcd_rotated_credential_12345678901234567890123"
+		stale.Paused = false
+		stale.RevokePending = false
+		if err := app.saveSessionState(stale); err != nil {
+			t.Fatalf("saveSessionState with stale snapshot failed: %v", err)
+		}
+	}
+	app.shutdown()
+
+	// Disk state must have the rotated credential AND retain RevokePending=true, Paused=true.
+	stAfterRace, err := client.Load(stateDir)
+	if err != nil || stAfterRace.Credential != "shcd_rotated_credential_12345678901234567890123" || !stAfterRace.RevokePending || !stAfterRace.Paused || stAfterRace.Uninstalled {
+		t.Fatalf("session refresh lost rotated credential or overwrote pending revoke: %+v (err=%v)", stAfterRace, err)
+	}
+
+	// Fresh controller (restart) must see pending revoke and never dial /session.
+	sessionsBeforeRestart := sessionHits.Load()
+	app2 := newAppController(stateDir)
+	app2.httpClient = server.Client()
+	app2.startServiceLoop()
+	time.Sleep(300 * time.Millisecond)
+	if sessionHits.Load() != sessionsBeforeRestart {
+		t.Fatalf("fresh controller dialled /session after restart (before=%d, after=%d)", sessionsBeforeRestart, sessionHits.Load())
+	}
+	status, _, paired, paused, revPending := app2.snapshotVisualState()
+	if !paired || !paused || !revPending || !strings.Contains(status, "Disconnect pending") {
+		t.Fatalf("fresh controller state = (%q, paired=%v, paused=%v, revPending=%v)", status, paired, paused, revPending)
+	}
+
+	// Restore /revoke: fresh controller completes revoke and clears credential.
+	allowRevoke.Store(true)
+	app2.wakeService()
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		status, _, paired, _, revPending = app2.snapshotVisualState()
+		if !paired && !revPending && status == "Not paired" {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	app2.shutdown()
+	if paired || revPending || status != "Not paired" {
+		t.Fatalf("recovered disconnect state = (%q, paired=%v, revPending=%v), want Not paired", status, paired, revPending)
+	}
+	stFinal, err := client.Load(stateDir)
+	if err != nil || !stFinal.Uninstalled || stFinal.RevokePending || stFinal.Credential != "" {
+		t.Fatalf("expected cleared credential & Uninstalled=true after recovery, got %+v (err=%v)", stFinal, err)
+	}
 }

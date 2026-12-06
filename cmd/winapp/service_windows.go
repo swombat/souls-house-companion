@@ -34,6 +34,7 @@ type appController struct {
 	httpClient *http.Client
 	saveState  func(string, client.State) error
 	revokeMu   sync.Mutex
+	stateMu    sync.Mutex
 
 	mu               sync.Mutex
 	hwnd             uintptr
@@ -49,6 +50,7 @@ type appController struct {
 	paired           bool
 	revokePending    bool
 	memRevokePending bool
+	stateSaveFailed  bool
 	disconnecting    bool
 	houseURL         string
 	deviceID         string
@@ -70,6 +72,35 @@ func (a *appController) saveDiskState(st client.State) error {
 		return a.saveState(a.stateDir, st)
 	}
 	return client.Save(a.stateDir, st)
+}
+
+// saveSessionState persists credential/policy updates from RunOnce while
+// preserving any newer local Pause, RevokePending, or Uninstalled state.
+func (a *appController) saveSessionState(s client.State) error {
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
+	if cur, err := client.Load(a.stateDir); err == nil {
+		if cur.Uninstalled {
+			return client.ErrAuthority
+		}
+		if cur.Paused {
+			s.Paused = true
+		}
+		if cur.RevokePending {
+			s.RevokePending = true
+			s.Paused = true
+		}
+	}
+	a.mu.Lock()
+	if a.memPaused {
+		s.Paused = true
+	}
+	if a.memRevokePending {
+		s.RevokePending = true
+		s.Paused = true
+	}
+	a.mu.Unlock()
+	return a.saveDiskState(s)
 }
 
 func newAppController(stateDir string) *appController {
@@ -130,12 +161,18 @@ func (a *appController) reloadDiskState() {
 			a.connected = false
 			if a.disconnecting {
 				a.statusText = "Disconnecting from " + a.houseURL + " (revoking device)..."
+			} else if a.stateSaveFailed {
+				a.statusText = "Paused for this run — could not save disconnect state (may not survive restart)"
 			} else {
 				a.statusText = "Disconnect pending — waiting to reach " + a.houseURL + " to revoke (access paused)"
 			}
 		} else if a.paused {
 			a.connected = false
-			a.statusText = "Paused"
+			if a.stateSaveFailed {
+				a.statusText = "Paused for this run — could not save pause state (may not survive restart)"
+			} else {
+				a.statusText = "Paused"
+			}
 		} else if a.connected {
 			a.statusText = "Connected to " + a.houseURL
 		} else {
@@ -151,6 +188,7 @@ func (a *appController) reloadDiskState() {
 		a.memPaused = false
 		a.revokePending = false
 		a.memRevokePending = false
+		a.stateSaveFailed = false
 		a.deviceID = ""
 		if len(folders) == 0 {
 			a.statusText = "Not paired — choose a folder to share, then pair with your house."
@@ -165,11 +203,17 @@ func (a *appController) reloadDiskState() {
 		if a.revokePending {
 			if a.disconnecting {
 				a.statusText = "Disconnecting from " + a.houseURL + " (revoking device)..."
+			} else if a.stateSaveFailed {
+				a.statusText = "Paused for this run — could not save disconnect state (may not survive restart)"
 			} else {
 				a.statusText = "Disconnect pending — waiting to reach " + a.houseURL + " to revoke (access paused)"
 			}
 		} else if a.paused {
-			a.statusText = "Paused"
+			if a.stateSaveFailed {
+				a.statusText = "Paused for this run — could not save pause state (may not survive restart)"
+			} else {
+				a.statusText = "Paused"
+			}
 		}
 	}
 	a.mu.Unlock()
@@ -179,9 +223,15 @@ func (a *appController) snapshotVisualState() (status string, mark winres.Mark, 
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.revokePending {
+		if a.stateSaveFailed {
+			return "Disconnect save failed (paused for this run)", winres.MarkPaused, a.paired, true, true
+		}
 		return "Disconnect pending (paused)", winres.MarkPaused, a.paired, true, true
 	}
 	if a.paused {
+		if a.stateSaveFailed {
+			return "Paused for this run (save failed)", winres.MarkPaused, a.paired, true, false
+		}
 		return "Paused", winres.MarkPaused, a.paired, true, false
 	}
 	if a.connected {
@@ -259,9 +309,11 @@ func (a *appController) removeFolder(index int) error {
 }
 
 func (a *appController) togglePause() {
+	a.stateMu.Lock()
 	a.mu.Lock()
 	if !a.paired || a.revokePending || a.memRevokePending {
 		a.mu.Unlock()
+		a.stateMu.Unlock()
 		return
 	}
 	wantPause := !a.paused
@@ -279,11 +331,20 @@ func (a *appController) togglePause() {
 		}
 		if st, err := client.Load(a.stateDir); err == nil {
 			st.Paused = true
-			_ = a.saveDiskState(st)
+			saveErr := a.saveDiskState(st)
+			a.mu.Lock()
+			a.stateSaveFailed = saveErr != nil
+			a.mu.Unlock()
+		} else {
+			a.mu.Lock()
+			a.stateSaveFailed = true
+			a.mu.Unlock()
 		}
+		a.stateMu.Unlock()
 	} else {
 		st, err := client.Load(a.stateDir)
 		if err != nil || st.RevokePending {
+			a.stateMu.Unlock()
 			a.reloadDiskState()
 			a.postToWindow(wmAppRefresh)
 			a.updateTrayVisuals()
@@ -291,6 +352,10 @@ func (a *appController) togglePause() {
 		}
 		st.Paused = false
 		if err := a.saveDiskState(st); err != nil {
+			a.mu.Lock()
+			a.stateSaveFailed = true
+			a.mu.Unlock()
+			a.stateMu.Unlock()
 			a.reloadDiskState()
 			a.postToWindow(wmAppRefresh)
 			a.updateTrayVisuals()
@@ -298,7 +363,11 @@ func (a *appController) togglePause() {
 		}
 		if err := os.Remove(filepath.Join(a.stateDir, pausedMarkerFile)); err != nil && !os.IsNotExist(err) {
 			st.Paused = true
-			_ = a.saveDiskState(st)
+			saveErr := a.saveDiskState(st)
+			a.mu.Lock()
+			a.stateSaveFailed = saveErr != nil
+			a.mu.Unlock()
+			a.stateMu.Unlock()
 			a.reloadDiskState()
 			a.postToWindow(wmAppRefresh)
 			a.updateTrayVisuals()
@@ -308,8 +377,10 @@ func (a *appController) togglePause() {
 		if !a.memRevokePending {
 			a.memPaused = false
 			a.paused = false
+			a.stateSaveFailed = false
 		}
 		a.mu.Unlock()
+		a.stateMu.Unlock()
 		a.wakeService()
 	}
 	a.reloadDiskState()
@@ -359,16 +430,23 @@ func (a *appController) tryCompleteRevoke(parentCtx context.Context, timeout tim
 		a.updateTrayVisuals()
 	}()
 
+	a.stateMu.Lock()
 	st, err := client.Load(a.stateDir)
 	if errors.Is(err, client.ErrStateNotFound) {
 		_ = os.Remove(filepath.Join(a.stateDir, pausedMarkerFile))
 		a.mu.Lock()
 		a.memRevokePending = false
 		a.memPaused = false
+		a.stateSaveFailed = false
 		a.mu.Unlock()
+		a.stateMu.Unlock()
 		return nil
 	}
 	if err != nil {
+		a.mu.Lock()
+		a.stateSaveFailed = true
+		a.mu.Unlock()
+		a.stateMu.Unlock()
 		return err
 	}
 	if st.Uninstalled || st.DeviceID == "" || st.Credential == "" {
@@ -376,7 +454,9 @@ func (a *appController) tryCompleteRevoke(parentCtx context.Context, timeout tim
 		a.mu.Lock()
 		a.memRevokePending = false
 		a.memPaused = false
+		a.stateSaveFailed = false
 		a.mu.Unlock()
+		a.stateMu.Unlock()
 		return nil
 	}
 	// Persist local pause and pending-revoke atomically in state.json before
@@ -385,9 +465,17 @@ func (a *appController) tryCompleteRevoke(parentCtx context.Context, timeout tim
 		st.Paused = true
 		st.RevokePending = true
 		if err := a.saveDiskState(st); err != nil {
+			a.mu.Lock()
+			a.stateSaveFailed = true
+			a.mu.Unlock()
+			a.stateMu.Unlock()
 			return err
 		}
 	}
+	a.mu.Lock()
+	a.stateSaveFailed = false
+	a.mu.Unlock()
+	a.stateMu.Unlock()
 
 	ctx, cancel := context.WithTimeout(parentCtx, timeout)
 	err = a.newClient(nil).Revoke(ctx, st)
@@ -396,6 +484,10 @@ func (a *appController) tryCompleteRevoke(parentCtx context.Context, timeout tim
 		return err
 	}
 
+	a.stateMu.Lock()
+	if latest, loadErr := client.Load(a.stateDir); loadErr == nil {
+		st = latest
+	}
 	st.Paused = true
 	st.RevokePending = false
 	st.Uninstalled = true
@@ -403,6 +495,10 @@ func (a *appController) tryCompleteRevoke(parentCtx context.Context, timeout tim
 	st.DeviceID = ""
 	st.PendingSession = ""
 	if err := a.saveDiskState(st); err != nil {
+		a.mu.Lock()
+		a.stateSaveFailed = true
+		a.mu.Unlock()
+		a.stateMu.Unlock()
 		return err
 	}
 	_ = os.Remove(filepath.Join(a.stateDir, pausedMarkerFile))
@@ -411,10 +507,12 @@ func (a *appController) tryCompleteRevoke(parentCtx context.Context, timeout tim
 	a.memPaused = false
 	a.revokePending = false
 	a.paused = false
+	a.stateSaveFailed = false
 	a.paired = false
 	a.connected = false
 	a.deviceID = ""
 	a.mu.Unlock()
+	a.stateMu.Unlock()
 	return nil
 }
 
@@ -494,7 +592,9 @@ func (a *appController) runPairingFlow(ctx context.Context, houseURL string) {
 	state.Paused = false
 	state.RevokePending = false
 	state.Uninstalled = false
+	a.stateMu.Lock()
 	if err := a.saveDiskState(state); err != nil {
+		a.stateMu.Unlock()
 		a.setPairStatus("Paired, but could not save state: " + err.Error())
 		return
 	}
@@ -503,10 +603,12 @@ func (a *appController) runPairingFlow(ctx context.Context, houseURL string) {
 	a.mu.Lock()
 	a.memPaused = false
 	a.memRevokePending = false
+	a.stateSaveFailed = false
 	a.pairCode = ""
 	a.pairURL = ""
 	a.pairStatus = "Paired successfully."
 	a.mu.Unlock()
+	a.stateMu.Unlock()
 	a.reloadDiskState()
 	a.wakeService()
 }
@@ -592,7 +694,7 @@ func (a *appController) startServiceLoop() {
 			}
 			handler := &service.Handler{ProtectedPaths: protected}
 			c := a.newClient(handler)
-			c.Save = func(s client.State) error { return a.saveDiskState(s) }
+			c.Save = a.saveSessionState
 			c.OnReady = func() {
 				if _, err := os.Lstat(filepath.Join(a.stateDir, pausedMarkerFile)); err == nil {
 					return
