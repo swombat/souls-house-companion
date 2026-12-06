@@ -26,6 +26,7 @@ type State struct {
 	Ceiling          policy.Policy `json:"ceiling"`
 	PendingSession   string        `json:"pending_session,omitempty"`
 	Paused           bool          `json:"paused"`
+	RevokePending    bool          `json:"revoke_pending,omitempty"`
 	Uninstalled      bool          `json:"uninstalled,omitempty"`
 	ExecuteLifecycle string        `json:"execute_lifecycle,omitempty"`
 }

@@ -22,8 +22,7 @@ import (
 )
 
 const (
-	pausedMarkerFile  = "paused"
-	revokePendingFile = "revoke-pending"
+	pausedMarkerFile = "paused"
 )
 
 type appController struct {
@@ -33,26 +32,29 @@ type appController struct {
 	done       chan struct{}
 	trayReady  atomic.Bool
 	httpClient *http.Client
+	saveState  func(string, client.State) error
 	revokeMu   sync.Mutex
 
-	mu            sync.Mutex
-	hwnd          uintptr
-	mPause        *systray.MenuItem
-	statusText    string
-	pairCode      string
-	pairURL       string
-	pairStatus    string
-	pairing       bool
-	connected     bool
-	paused        bool
-	paired        bool
-	revokePending bool
-	disconnecting bool
-	houseURL      string
-	deviceID      string
-	folders       []volumes.WindowsFolder
-	serviceStop   context.CancelFunc
-	serviceWake   chan struct{}
+	mu               sync.Mutex
+	hwnd             uintptr
+	mPause           *systray.MenuItem
+	statusText       string
+	pairCode         string
+	pairURL          string
+	pairStatus       string
+	pairing          bool
+	connected        bool
+	paused           bool
+	memPaused        bool
+	paired           bool
+	revokePending    bool
+	memRevokePending bool
+	disconnecting    bool
+	houseURL         string
+	deviceID         string
+	folders          []volumes.WindowsFolder
+	serviceStop      context.CancelFunc
+	serviceWake      chan struct{}
 }
 
 func (a *appController) newClient(handler client.Handler) *client.Client {
@@ -61,6 +63,13 @@ func (a *appController) newClient(handler client.Handler) *client.Client {
 		c.HTTP = a.httpClient
 	}
 	return c
+}
+
+func (a *appController) saveDiskState(st client.State) error {
+	if a.saveState != nil {
+		return a.saveState(a.stateDir, st)
+	}
+	return client.Save(a.stateDir, st)
 }
 
 func newAppController(stateDir string) *appController {
@@ -106,8 +115,6 @@ func (a *appController) reloadDiskState() {
 	st, err := client.Load(a.stateDir)
 	_, pauseMarkerErr := os.Lstat(filepath.Join(a.stateDir, pausedMarkerFile))
 	markerPaused := pauseMarkerErr == nil
-	_, revokeMarkerErr := os.Lstat(filepath.Join(a.stateDir, revokePendingFile))
-	markerRevoke := revokeMarkerErr == nil
 
 	a.mu.Lock()
 	a.folders = folders
@@ -117,8 +124,8 @@ func (a *appController) reloadDiskState() {
 		if st.URL != "" {
 			a.houseURL = st.URL
 		}
-		a.revokePending = markerRevoke
-		a.paused = st.Paused || markerPaused || markerRevoke
+		a.revokePending = a.memRevokePending || st.RevokePending
+		a.paused = a.memPaused || st.Paused || markerPaused || a.revokePending
 		if a.revokePending {
 			a.connected = false
 			if a.disconnecting {
@@ -134,24 +141,35 @@ func (a *appController) reloadDiskState() {
 		} else {
 			a.statusText = "Connecting to " + a.houseURL + "..."
 		}
-	} else {
-		if err == nil || errors.Is(err, client.ErrStateNotFound) {
-			if markerRevoke {
-				_ = os.Remove(filepath.Join(a.stateDir, revokePendingFile))
-			}
-			if markerPaused {
-				_ = os.Remove(filepath.Join(a.stateDir, pausedMarkerFile))
-			}
+	} else if err == nil || errors.Is(err, client.ErrStateNotFound) {
+		if markerPaused {
+			_ = os.Remove(filepath.Join(a.stateDir, pausedMarkerFile))
 		}
 		a.paired = false
 		a.connected = false
 		a.paused = false
+		a.memPaused = false
 		a.revokePending = false
+		a.memRevokePending = false
 		a.deviceID = ""
 		if len(folders) == 0 {
 			a.statusText = "Not paired — choose a folder to share, then pair with your house."
 		} else {
 			a.statusText = "Not paired — click Pair with house to connect."
+		}
+	} else {
+		// Transient Load failure: preserve in-memory pause/revoke intent and fail closed.
+		a.connected = false
+		a.revokePending = a.memRevokePending
+		a.paused = a.memPaused || markerPaused || a.revokePending
+		if a.revokePending {
+			if a.disconnecting {
+				a.statusText = "Disconnecting from " + a.houseURL + " (revoking device)..."
+			} else {
+				a.statusText = "Disconnect pending — waiting to reach " + a.houseURL + " to revoke (access paused)"
+			}
+		} else if a.paused {
+			a.statusText = "Paused"
 		}
 	}
 	a.mu.Unlock()
@@ -242,29 +260,56 @@ func (a *appController) removeFolder(index int) error {
 
 func (a *appController) togglePause() {
 	a.mu.Lock()
-	if !a.paired || a.revokePending {
+	if !a.paired || a.revokePending || a.memRevokePending {
 		a.mu.Unlock()
 		return
 	}
 	wantPause := !a.paused
 	stop := a.serviceStop
+	if wantPause {
+		a.memPaused = true
+		a.paused = true
+		a.connected = false
+	}
 	a.mu.Unlock()
 
 	if wantPause {
-		_ = os.WriteFile(filepath.Join(a.stateDir, pausedMarkerFile), []byte("paused\n"), 0600)
 		if stop != nil {
 			stop()
 		}
 		if st, err := client.Load(a.stateDir); err == nil {
 			st.Paused = true
-			_ = client.Save(a.stateDir, st)
+			_ = a.saveDiskState(st)
 		}
 	} else {
-		_ = os.Remove(filepath.Join(a.stateDir, pausedMarkerFile))
-		if st, err := client.Load(a.stateDir); err == nil {
-			st.Paused = false
-			_ = client.Save(a.stateDir, st)
+		st, err := client.Load(a.stateDir)
+		if err != nil || st.RevokePending {
+			a.reloadDiskState()
+			a.postToWindow(wmAppRefresh)
+			a.updateTrayVisuals()
+			return
 		}
+		st.Paused = false
+		if err := a.saveDiskState(st); err != nil {
+			a.reloadDiskState()
+			a.postToWindow(wmAppRefresh)
+			a.updateTrayVisuals()
+			return
+		}
+		if err := os.Remove(filepath.Join(a.stateDir, pausedMarkerFile)); err != nil && !os.IsNotExist(err) {
+			st.Paused = true
+			_ = a.saveDiskState(st)
+			a.reloadDiskState()
+			a.postToWindow(wmAppRefresh)
+			a.updateTrayVisuals()
+			return
+		}
+		a.mu.Lock()
+		if !a.memRevokePending {
+			a.memPaused = false
+			a.paused = false
+		}
+		a.mu.Unlock()
 		a.wakeService()
 	}
 	a.reloadDiskState()
@@ -276,17 +321,13 @@ func (a *appController) disconnect() {
 	a.mu.Lock()
 	stop := a.serviceStop
 	a.connected = false
+	a.memPaused = true
+	a.paused = true
+	a.memRevokePending = true
+	a.revokePending = true
 	a.mu.Unlock()
 	if stop != nil {
 		stop()
-	}
-	// Persist local pause and pending-revoke markers before touching the network.
-	// Never discard the device credential until the house confirms revocation.
-	_ = os.WriteFile(filepath.Join(a.stateDir, pausedMarkerFile), []byte("paused\n"), 0600)
-	_ = os.WriteFile(filepath.Join(a.stateDir, revokePendingFile), []byte("revoke-pending\n"), 0600)
-	if st, err := client.Load(a.stateDir); err == nil && !st.Paused {
-		st.Paused = true
-		_ = client.Save(a.stateDir, st)
 	}
 	if err := a.tryCompleteRevoke(a.rootCtx, 10*time.Second); err != nil {
 		a.wakeService()
@@ -300,6 +341,10 @@ func (a *appController) tryCompleteRevoke(parentCtx context.Context, timeout tim
 	a.mu.Lock()
 	a.disconnecting = true
 	a.connected = false
+	a.memPaused = true
+	a.paused = true
+	a.memRevokePending = true
+	a.revokePending = true
 	a.mu.Unlock()
 	a.reloadDiskState()
 	a.postToWindow(wmAppRefresh)
@@ -316,23 +361,30 @@ func (a *appController) tryCompleteRevoke(parentCtx context.Context, timeout tim
 
 	st, err := client.Load(a.stateDir)
 	if errors.Is(err, client.ErrStateNotFound) {
-		_ = os.Remove(filepath.Join(a.stateDir, revokePendingFile))
 		_ = os.Remove(filepath.Join(a.stateDir, pausedMarkerFile))
+		a.mu.Lock()
+		a.memRevokePending = false
+		a.memPaused = false
+		a.mu.Unlock()
 		return nil
 	}
 	if err != nil {
 		return err
 	}
 	if st.Uninstalled || st.DeviceID == "" || st.Credential == "" {
-		_ = os.Remove(filepath.Join(a.stateDir, revokePendingFile))
 		_ = os.Remove(filepath.Join(a.stateDir, pausedMarkerFile))
+		a.mu.Lock()
+		a.memRevokePending = false
+		a.memPaused = false
+		a.mu.Unlock()
 		return nil
 	}
-	_ = os.WriteFile(filepath.Join(a.stateDir, pausedMarkerFile), []byte("paused\n"), 0600)
-	_ = os.WriteFile(filepath.Join(a.stateDir, revokePendingFile), []byte("revoke-pending\n"), 0600)
-	if !st.Paused {
+	// Persist local pause and pending-revoke atomically in state.json before
+	// touching the network. Never discard the credential until revoke succeeds.
+	if !st.Paused || !st.RevokePending {
 		st.Paused = true
-		if err := client.Save(a.stateDir, st); err != nil {
+		st.RevokePending = true
+		if err := a.saveDiskState(st); err != nil {
 			return err
 		}
 	}
@@ -345,15 +397,24 @@ func (a *appController) tryCompleteRevoke(parentCtx context.Context, timeout tim
 	}
 
 	st.Paused = true
+	st.RevokePending = false
 	st.Uninstalled = true
 	st.Credential = ""
 	st.DeviceID = ""
 	st.PendingSession = ""
-	if err := client.Save(a.stateDir, st); err != nil {
+	if err := a.saveDiskState(st); err != nil {
 		return err
 	}
-	_ = os.Remove(filepath.Join(a.stateDir, revokePendingFile))
 	_ = os.Remove(filepath.Join(a.stateDir, pausedMarkerFile))
+	a.mu.Lock()
+	a.memRevokePending = false
+	a.memPaused = false
+	a.revokePending = false
+	a.paused = false
+	a.paired = false
+	a.connected = false
+	a.deviceID = ""
+	a.mu.Unlock()
 	return nil
 }
 
@@ -431,12 +492,17 @@ func (a *appController) runPairingFlow(ctx context.Context, houseURL string) {
 		return
 	}
 	state.Paused = false
+	state.RevokePending = false
 	state.Uninstalled = false
-	_ = client.Save(a.stateDir, state)
+	if err := a.saveDiskState(state); err != nil {
+		a.setPairStatus("Paired, but could not save state: " + err.Error())
+		return
+	}
 	_ = os.Remove(filepath.Join(a.stateDir, pausedMarkerFile))
-	_ = os.Remove(filepath.Join(a.stateDir, revokePendingFile))
 
 	a.mu.Lock()
+	a.memPaused = false
+	a.memRevokePending = false
 	a.pairCode = ""
 	a.pairURL = ""
 	a.pairStatus = "Paired successfully."
@@ -458,8 +524,11 @@ func (a *appController) startServiceLoop() {
 		for a.rootCtx.Err() == nil {
 			state, err := client.Load(a.stateDir)
 			_, pausedErr := os.Lstat(filepath.Join(a.stateDir, pausedMarkerFile))
-			_, revokeErr := os.Lstat(filepath.Join(a.stateDir, revokePendingFile))
-			if err == nil && !state.Uninstalled && state.DeviceID != "" && state.Credential != "" && revokeErr == nil {
+			a.mu.Lock()
+			memRevokePending := a.memRevokePending
+			memPaused := a.memPaused
+			a.mu.Unlock()
+			if err == nil && !state.Uninstalled && state.DeviceID != "" && state.Credential != "" && (state.RevokePending || memRevokePending) {
 				a.mu.Lock()
 				a.connected = false
 				a.mu.Unlock()
@@ -477,7 +546,7 @@ func (a *appController) startServiceLoop() {
 				}
 				continue
 			}
-			if err != nil || state.Uninstalled || state.DeviceID == "" || state.Credential == "" || state.Paused || pausedErr == nil {
+			if err != nil || state.Uninstalled || state.DeviceID == "" || state.Credential == "" || state.Paused || state.RevokePending || pausedErr == nil || memPaused || memRevokePending {
 				a.mu.Lock()
 				a.connected = false
 				a.mu.Unlock()
@@ -515,7 +584,7 @@ func (a *appController) startServiceLoop() {
 			if exe != "" {
 				protected = append(protected, exe)
 			}
-			for _, name := range []string{"state.json", volumes.WindowsFoldersFile, "lock", pausedMarkerFile, revokePendingFile} {
+			for _, name := range []string{"state.json", volumes.WindowsFoldersFile, "lock", pausedMarkerFile} {
 				p := filepath.Join(a.stateDir, name)
 				if _, err := os.Lstat(p); err == nil {
 					protected = append(protected, p)
@@ -523,16 +592,16 @@ func (a *appController) startServiceLoop() {
 			}
 			handler := &service.Handler{ProtectedPaths: protected}
 			c := a.newClient(handler)
-			c.Save = func(s client.State) error { return client.Save(a.stateDir, s) }
+			c.Save = func(s client.State) error { return a.saveDiskState(s) }
 			c.OnReady = func() {
 				if _, err := os.Lstat(filepath.Join(a.stateDir, pausedMarkerFile)); err == nil {
 					return
 				}
-				if _, err := os.Lstat(filepath.Join(a.stateDir, revokePendingFile)); err == nil {
+				if cur, err := client.Load(a.stateDir); err != nil || cur.Paused || cur.RevokePending || cur.Uninstalled {
 					return
 				}
 				a.mu.Lock()
-				if runCtx.Err() == nil && !a.paused && !a.revokePending {
+				if runCtx.Err() == nil && !a.paused && !a.memPaused && !a.revokePending && !a.memRevokePending {
 					a.connected = true
 					a.statusText = "Connected to " + state.URL
 					backoff = 2 * time.Second
@@ -553,17 +622,20 @@ func (a *appController) startServiceLoop() {
 				continue
 			}
 			c.BeforeDelivery = func() error {
-				if _, err := os.Lstat(filepath.Join(a.stateDir, pausedMarkerFile)); !os.IsNotExist(err) {
+				a.mu.Lock()
+				localPaused := a.paused || a.memPaused || a.revokePending || a.memRevokePending
+				a.mu.Unlock()
+				if localPaused {
 					return errors.New("locally paused")
 				}
-				if _, err := os.Lstat(filepath.Join(a.stateDir, revokePendingFile)); !os.IsNotExist(err) {
+				if _, err := os.Lstat(filepath.Join(a.stateDir, pausedMarkerFile)); !os.IsNotExist(err) {
 					return errors.New("locally paused")
 				}
 				if err := snap.Validate(); err != nil {
 					return err
 				}
 				cur, err := client.Load(a.stateDir)
-				if err != nil || cur.Paused || cur.Uninstalled {
+				if err != nil || cur.Paused || cur.RevokePending || cur.Uninstalled {
 					return errors.New("locally paused")
 				}
 				return nil

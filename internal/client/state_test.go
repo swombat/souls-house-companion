@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -21,5 +22,29 @@ func TestLoadPreservesAbsentDirectoryAndRejectsUnsafeDirectory(t *testing.T) {
 	}
 	if _, err := Load(dir); err == nil || errors.Is(err, os.ErrNotExist) {
 		t.Fatal("unsafe directory treated as absent")
+	}
+}
+
+func TestRevokePendingRoundTripAndRefusesRunOnce(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	in := State{
+		URL:           "https://souls.house",
+		DeviceID:      "dev-1",
+		Credential:    "shcd_test_credential",
+		RevokePending: true,
+	}
+	if err := Save(dir, in); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+	got, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if !got.RevokePending {
+		t.Fatalf("expected RevokePending=true after Load, got %+v", got)
+	}
+	c := New(nil)
+	if err := c.RunOnce(context.Background(), &got); err == nil {
+		t.Fatal("RunOnce succeeded while RevokePending=true")
 	}
 }

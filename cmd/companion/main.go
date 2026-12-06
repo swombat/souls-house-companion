@@ -255,7 +255,7 @@ func run(args []string) error {
 			if err := client.New(nil).Revoke(ctx, state); err != nil {
 				return err
 			}
-			state.Uninstalled, state.Credential, state.PendingSession = true, "", ""
+			state.Uninstalled, state.RevokePending, state.Credential, state.PendingSession = true, false, "", ""
 			if err := client.Save(*dir, state); err != nil {
 				return err
 			}
@@ -385,6 +385,9 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
+		if args[0] == "resume" && state.RevokePending {
+			return errors.New("disconnect is pending; run uninstall to finish revoking this device")
+		}
 		state.Paused = args[0] == "pause"
 		if err := client.Save(*dir, state); err != nil {
 			return err
@@ -463,7 +466,7 @@ func serve(dir, unit string) error {
 				return errors.New("locally paused")
 			}
 			current, err := client.Load(dir)
-			if err != nil || current.Paused {
+			if err != nil || current.Paused || current.RevokePending {
 				return errors.New("locally paused")
 			}
 			return nil
@@ -511,7 +514,7 @@ func serve(dir, unit string) error {
 				return err
 			}
 			current, err := client.Load(dir)
-			if err != nil || current.Paused || current.ExecuteLifecycle != state.ExecuteLifecycle || !reflect.DeepEqual(current.Ceiling, state.Ceiling) {
+			if err != nil || current.Paused || current.RevokePending || current.ExecuteLifecycle != state.ExecuteLifecycle || !reflect.DeepEqual(current.Ceiling, state.Ceiling) {
 				return errors.New("local authority changed")
 			}
 			return nil

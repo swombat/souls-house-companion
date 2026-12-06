@@ -143,7 +143,9 @@ func privateDirectory(dir string) error {
 		if err != nil || !windows.EqualSid(owner, adminSID) {
 			return errors.New("private state directory required")
 		}
-		isAdmin, err := tok.IsMember(adminSID)
+		// CheckTokenMembership requires an impersonation token; passing a null
+		// token handle asks Windows to derive one from the calling process/thread.
+		isAdmin, err := windows.Token(0).IsMember(adminSID)
 		if err != nil || !isAdmin {
 			return errors.New("private state directory required")
 		}

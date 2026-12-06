@@ -195,7 +195,7 @@ func (c *Client) runOnce(ctx context.Context, state *State, shutdownGrace time.D
 	if state.Uninstalled {
 		return ErrAuthority
 	}
-	if state.Paused {
+	if state.Paused || state.RevokePending {
 		return errors.New("locally paused")
 	}
 	if c.Save == nil || c.Handler == nil {

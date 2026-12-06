@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -127,8 +128,8 @@ func TestServiceConnectingUntilReadyAndDisconnectRecovery(t *testing.T) {
 		t.Fatalf("failed disconnect state = (%q, paired=%v, paused=%v, revPending=%v)", status, paired, paused, revPending)
 	}
 	stAfterFail, err := client.Load(stateDir)
-	if err != nil || stAfterFail.Credential == "" || !stAfterFail.Paused || stAfterFail.Uninstalled {
-		t.Fatalf("expected retained credential & Paused=true after failed revoke, got %+v (err=%v)", stAfterFail, err)
+	if err != nil || stAfterFail.Credential == "" || !stAfterFail.Paused || !stAfterFail.RevokePending || stAfterFail.Uninstalled {
+		t.Fatalf("expected retained credential, Paused=true, and RevokePending=true after failed revoke, got %+v (err=%v)", stAfterFail, err)
 	}
 	app.shutdown()
 
@@ -163,7 +164,146 @@ func TestServiceConnectingUntilReadyAndDisconnectRecovery(t *testing.T) {
 		t.Fatalf("recovered disconnect state = (%q, paired=%v, revPending=%v), want Not paired", status, paired, revPending)
 	}
 	stFinal, err := client.Load(stateDir)
-	if err != nil || !stFinal.Uninstalled || stFinal.Credential != "" {
-		t.Fatalf("expected cleared credential & Uninstalled=true after confirmed revoke, got %+v (err=%v)", stFinal, err)
+	if err != nil || !stFinal.Uninstalled || stFinal.RevokePending || stFinal.Credential != "" {
+		t.Fatalf("expected cleared credential, RevokePending=false, and Uninstalled=true after confirmed revoke, got %+v (err=%v)", stFinal, err)
 	}
+}
+
+func TestDisconnectRemainsPendingWhenStateSaveFails(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "companion")
+	folderDir := filepath.Join(t.TempDir(), "Shared")
+	if err := os.MkdirAll(folderDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	volumes.SetWindowsStateDir(stateDir)
+
+	var allowRevoke atomic.Bool
+	var sessionHits atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/companion/session":
+			sessionHits.Add(1)
+			http.Error(w, "unexpected session", http.StatusInternalServerError)
+		case "/api/v1/companion/revoke":
+			if !allowRevoke.Load() {
+				http.Error(w, "unreachable", http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer server.Close()
+
+	initial := client.State{
+		URL:        server.URL,
+		DeviceID:   "dev-win",
+		Credential: "shcd_initial_credential_12345678901234567890123",
+	}
+	if err := client.Save(stateDir, initial); err != nil {
+		t.Fatal(err)
+	}
+
+	var failSave atomic.Bool
+	failSave.Store(true)
+
+	app := newAppController(stateDir)
+	app.httpClient = server.Client()
+	app.saveState = func(dir string, st client.State) error {
+		if failSave.Load() {
+			return errors.New("simulated disk full")
+		}
+		return client.Save(dir, st)
+	}
+	if err := app.addFolder(folderDir); err != nil {
+		t.Fatal(err)
+	}
+
+	app.disconnect()
+	status, _, paired, paused, revPending := app.snapshotVisualState()
+	if !paired || !paused || !revPending || !strings.Contains(status, "Disconnect pending") {
+		t.Fatalf("expected Disconnect pending even when state.json save failed, got (%q, paired=%v, paused=%v, revPending=%v)", status, paired, paused, revPending)
+	}
+
+	// togglePause must NOT resume while revoke is pending in memory.
+	app.togglePause()
+	status, _, paired, paused, revPending = app.snapshotVisualState()
+	if !paired || !paused || !revPending {
+		t.Fatalf("togglePause cleared pending revoke: (%q, paired=%v, paused=%v, revPending=%v)", status, paired, paused, revPending)
+	}
+
+	// Service loop must stay in revoke-retry mode and never dial /session.
+	app.startServiceLoop()
+	time.Sleep(300 * time.Millisecond)
+	if sessionHits.Load() != 0 {
+		t.Fatalf("service loop dialled /session (%d hits) while revoke was pending in memory", sessionHits.Load())
+	}
+
+	// Recover disk writes and house reachability: revoke completes and clears credential.
+	failSave.Store(false)
+	allowRevoke.Store(true)
+	app.wakeService()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		status, _, paired, _, revPending = app.snapshotVisualState()
+		if !paired && !revPending && status == "Not paired" {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	app.shutdown()
+	if paired || revPending || status != "Not paired" {
+		t.Fatalf("recovered disconnect state = (%q, paired=%v, revPending=%v), want Not paired", status, paired, revPending)
+	}
+	if sessionHits.Load() != 0 {
+		t.Fatalf("service loop dialled /session (%d hits) during revoke recovery", sessionHits.Load())
+	}
+	stFinal, err := client.Load(stateDir)
+	if err != nil || !stFinal.Uninstalled || stFinal.RevokePending || stFinal.Credential != "" {
+		t.Fatalf("expected cleared credential & Uninstalled=true after recovery, got %+v (err=%v)", stFinal, err)
+	}
+}
+
+func TestTogglePauseFailsClosedWhenStateSaveFails(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "companion")
+	initial := client.State{
+		URL:        "https://souls.house",
+		DeviceID:   "dev-win",
+		Credential: "shcd_initial_credential_12345678901234567890123",
+	}
+	if err := client.Save(stateDir, initial); err != nil {
+		t.Fatal(err)
+	}
+
+	var failSave atomic.Bool
+	failSave.Store(true)
+	app := newAppController(stateDir)
+	app.saveState = func(dir string, st client.State) error {
+		if failSave.Load() {
+			return errors.New("simulated disk full")
+		}
+		return client.Save(dir, st)
+	}
+
+	// Pausing when disk save fails must stay paused in memory.
+	app.togglePause()
+	status, _, paired, paused, revPending := app.snapshotVisualState()
+	if !paired || !paused || revPending || status != "Paused" {
+		t.Fatalf("expected Paused when save fails on pause, got (%q, paired=%v, paused=%v, revPending=%v)", status, paired, paused, revPending)
+	}
+
+	// Resuming while disk save still fails must remain paused.
+	app.togglePause()
+	status, _, paired, paused, revPending = app.snapshotVisualState()
+	if !paired || !paused || revPending || status != "Paused" {
+		t.Fatalf("expected Paused when save fails on resume, got (%q, paired=%v, paused=%v, revPending=%v)", status, paired, paused, revPending)
+	}
+
+	// Once disk save succeeds, Resume clears pause.
+	failSave.Store(false)
+	app.togglePause()
+	status, _, paired, paused, revPending = app.snapshotVisualState()
+	if !paired || paused || revPending || status != "Connecting" {
+		t.Fatalf("expected Connecting after successful resume, got (%q, paired=%v, paused=%v, revPending=%v)", status, paired, paused, revPending)
+	}
+	app.shutdown()
 }

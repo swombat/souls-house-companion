@@ -251,7 +251,6 @@ func runUninstall() error {
 					return fmt.Errorf("revoke device before uninstall: %w", err)
 				}
 				_ = os.Remove(filepath.Join(stateDir, "paused"))
-				_ = os.Remove(filepath.Join(stateDir, "revoke-pending"))
 			}
 		}
 	}
