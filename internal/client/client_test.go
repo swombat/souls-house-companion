@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -150,6 +151,11 @@ func TestPrivateStateAndExclusiveLock(t *testing.T) {
 	if other, err := Lock(dir); err == nil {
 		other.Close()
 		t.Fatal("second lock accepted")
+	}
+	if runtime.GOOS == "windows" {
+		// Windows enforces directory owner/ACL isolation (covered by TestWindowsPrivateDirectoryOwnerCheck),
+		// not POSIX file mode bits.
+		return
 	}
 	if err := os.Chmod(filepath.Join(dir, "state.json"), 0644); err != nil {
 		t.Fatal(err)

@@ -62,7 +62,10 @@ func (r *Root) listedChild(dirPath, relParent, name string) (bool, error) {
 	}
 	id, err := r.checkBoundary(h)
 	if err != nil {
-		if errors.Is(err, ErrMount) || errors.Is(err, ErrContainment) {
+		if errors.Is(err, ErrMount) {
+			return false, ErrMount
+		}
+		if errors.Is(err, ErrContainment) {
 			return false, nil
 		}
 		return false, err
@@ -155,17 +158,18 @@ func (r *Root) ListPage(ctx context.Context, path string, cursor *ListCursor, li
 			return Page{}, err
 		}
 		if strings.ContainsAny(name, `/\`) {
-			out.Skipped++
 			continue
 		}
 		allowed, err := r.listedChild(dirPath, path, name)
+		if errors.Is(err, ErrMount) {
+			out.Skipped++
+			continue
+		}
 		if err != nil {
 			return Page{}, err
 		}
 		if allowed {
 			out.Names = append(out.Names, name)
-		} else {
-			out.Skipped++
 		}
 	}
 	afterBasic, err := queryBasicInfo(enumHandle)

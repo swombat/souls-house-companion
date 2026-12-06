@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -12,6 +13,9 @@ func TestLoadPreservesAbsentDirectoryAndRejectsUnsafeDirectory(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
 	if _, err := Load(dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("missing directory lost its absence classification")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX directory mode check; Windows owner check is covered by TestWindowsPrivateDirectoryOwnerCheck")
 	}
 	if err := os.Mkdir(dir, 0755); err != nil {
 		t.Fatal(err)
