@@ -36,27 +36,28 @@ type appController struct {
 	revokeMu   sync.Mutex
 	stateMu    sync.Mutex
 
-	mu               sync.Mutex
-	hwnd             uintptr
-	mPause           *systray.MenuItem
-	statusText       string
-	pairCode         string
-	pairURL          string
-	pairStatus       string
-	pairing          bool
-	connected        bool
-	paused           bool
-	memPaused        bool
-	paired           bool
-	revokePending    bool
-	memRevokePending bool
-	stateSaveFailed  bool
-	disconnecting    bool
-	houseURL         string
-	deviceID         string
-	folders          []volumes.WindowsFolder
-	serviceStop      context.CancelFunc
-	serviceWake      chan struct{}
+	mu                sync.Mutex
+	hwnd              uintptr
+	mPause            *systray.MenuItem
+	statusText        string
+	pairCode          string
+	pairURL           string
+	pairStatus        string
+	pairing           bool
+	connected         bool
+	paused            bool
+	memPaused         bool
+	paired            bool
+	revokePending     bool
+	memRevokePending  bool
+	revokeNeedsManual bool
+	stateSaveFailed   bool
+	disconnecting     bool
+	houseURL          string
+	deviceID          string
+	folders           []volumes.WindowsFolder
+	serviceStop       context.CancelFunc
+	serviceWake       chan struct{}
 }
 
 func (a *appController) newClient(handler client.Handler) *client.Client {
@@ -79,7 +80,11 @@ func (a *appController) saveDiskState(st client.State) error {
 func (a *appController) saveSessionState(s client.State) error {
 	a.stateMu.Lock()
 	defer a.stateMu.Unlock()
-	if cur, err := client.Load(a.stateDir); err == nil {
+	cur, err := client.Load(a.stateDir)
+	if err != nil && !errors.Is(err, client.ErrStateNotFound) {
+		return err
+	}
+	if err == nil {
 		if cur.Uninstalled {
 			return client.ErrAuthority
 		}
@@ -163,6 +168,8 @@ func (a *appController) reloadDiskState() {
 				a.statusText = "Disconnecting from " + a.houseURL + " (revoking device)..."
 			} else if a.stateSaveFailed {
 				a.statusText = "Paused for this run — could not save disconnect state (may not survive restart)"
+			} else if a.revokeNeedsManual {
+				a.statusText = "Local access paused — revoke this device in your house (" + strings.TrimRight(a.houseURL, "/") + "/computers)"
 			} else {
 				a.statusText = "Disconnect pending — waiting to reach " + a.houseURL + " to revoke (access paused)"
 			}
@@ -188,6 +195,7 @@ func (a *appController) reloadDiskState() {
 		a.memPaused = false
 		a.revokePending = false
 		a.memRevokePending = false
+		a.revokeNeedsManual = false
 		a.stateSaveFailed = false
 		a.deviceID = ""
 		if len(folders) == 0 {
@@ -205,6 +213,8 @@ func (a *appController) reloadDiskState() {
 				a.statusText = "Disconnecting from " + a.houseURL + " (revoking device)..."
 			} else if a.stateSaveFailed {
 				a.statusText = "Paused for this run — could not save disconnect state (may not survive restart)"
+			} else if a.revokeNeedsManual {
+				a.statusText = "Local access paused — revoke this device in your house (" + strings.TrimRight(a.houseURL, "/") + "/computers)"
 			} else {
 				a.statusText = "Disconnect pending — waiting to reach " + a.houseURL + " to revoke (access paused)"
 			}
@@ -225,6 +235,9 @@ func (a *appController) snapshotVisualState() (status string, mark winres.Mark, 
 	if a.revokePending {
 		if a.stateSaveFailed {
 			return "Disconnect save failed (paused for this run)", winres.MarkPaused, a.paired, true, true
+		}
+		if a.revokeNeedsManual {
+			return "Revoke in house (access paused)", winres.MarkPaused, a.paired, true, true
 		}
 		return "Disconnect pending (paused)", winres.MarkPaused, a.paired, true, true
 	}
@@ -396,6 +409,7 @@ func (a *appController) disconnect() {
 	a.paused = true
 	a.memRevokePending = true
 	a.revokePending = true
+	a.revokeNeedsManual = false
 	a.mu.Unlock()
 	if stop != nil {
 		stop()
@@ -478,9 +492,38 @@ func (a *appController) tryCompleteRevoke(parentCtx context.Context, timeout tim
 	a.stateMu.Unlock()
 
 	ctx, cancel := context.WithTimeout(parentCtx, timeout)
-	err = a.newClient(nil).Revoke(ctx, st)
+	cl := a.newClient(nil)
+	err = cl.Revoke(ctx, st)
+	if errors.Is(err, client.ErrAuthority) && st.PendingSession != "" {
+		// Disconnect may have cancelled an in-flight /session refresh after the
+		// house already rotated the credential. Replay the persisted request_id
+		// without opening any WebSocket/operation channel, then retry Revoke.
+		recErr := cl.RecoverSession(ctx, &st)
+		if recErr == nil {
+			a.stateMu.Lock()
+			st.Paused = true
+			st.RevokePending = true
+			saveErr := a.saveDiskState(st)
+			a.stateMu.Unlock()
+			if saveErr != nil {
+				cancel()
+				a.mu.Lock()
+				a.stateSaveFailed = true
+				a.mu.Unlock()
+				return saveErr
+			}
+			err = cl.Revoke(ctx, st)
+		} else {
+			err = recErr
+		}
+	}
 	cancel()
 	if err != nil {
+		if errors.Is(err, client.ErrAuthority) {
+			a.mu.Lock()
+			a.revokeNeedsManual = true
+			a.mu.Unlock()
+		}
 		return err
 	}
 
@@ -505,6 +548,7 @@ func (a *appController) tryCompleteRevoke(parentCtx context.Context, timeout tim
 	a.mu.Lock()
 	a.memRevokePending = false
 	a.memPaused = false
+	a.revokeNeedsManual = false
 	a.revokePending = false
 	a.paused = false
 	a.stateSaveFailed = false
@@ -629,8 +673,9 @@ func (a *appController) startServiceLoop() {
 			a.mu.Lock()
 			memRevokePending := a.memRevokePending
 			memPaused := a.memPaused
+			revokeNeedsManual := a.revokeNeedsManual
 			a.mu.Unlock()
-			if err == nil && !state.Uninstalled && state.DeviceID != "" && state.Credential != "" && (state.RevokePending || memRevokePending) {
+			if err == nil && !state.Uninstalled && state.DeviceID != "" && state.Credential != "" && (state.RevokePending || memRevokePending) && !revokeNeedsManual {
 				a.mu.Lock()
 				a.connected = false
 				a.mu.Unlock()

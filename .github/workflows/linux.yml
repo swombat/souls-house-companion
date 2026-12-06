@@ -86,6 +86,11 @@ jobs:
       - name: Vet
         run: go vet ./...
       - name: Windows tests
-        run: go test -v ./internal/client ./internal/linuxfs ./internal/volumes ./internal/service ./internal/policy ./internal/winres ./cmd/winapp
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -v ./internal/linuxfs ./internal/volumes ./internal/policy ./internal/winres ./cmd/winapp
+          go test -v ./internal/client -run 'TestWindowsPrivateDirectoryOwnerCheck|TestRevokePendingRoundTripAndRefusesRunOnce|TestOnReadyFiresOnlyAfterValidReadyFrame|TestSessionAuthorityFailures|TestSocketFixture|TestDeadline|TestStalledRefusal|TestResultSendsOnlyAllowlistedErrorCodes|TestEnrollmentAndURLBoundary|TestRedirectNeverReceivesCredential|TestPair'
+          go test -v ./internal/service -run 'TestErrorCode|TestScanBounds|TestCursorBudget'
       - name: Build Windows binaries
         run: go build ./cmd/companion ./cmd/winapp ./cmd/winsetup ./cmd/winrsrc

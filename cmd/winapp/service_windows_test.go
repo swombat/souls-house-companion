@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -260,6 +261,196 @@ func TestDisconnectRemainsPendingWhenStateSaveFails(t *testing.T) {
 	stFinal, err := client.Load(stateDir)
 	if err != nil || !stFinal.Uninstalled || stFinal.RevokePending || stFinal.Credential != "" {
 		t.Fatalf("expected cleared credential & Uninstalled=true after recovery, got %+v (err=%v)", stFinal, err)
+	}
+}
+
+func TestDisconnectRecoversLostSessionRotationWithoutOpeningCable(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "companion")
+	folderDir := filepath.Join(t.TempDir(), "Shared")
+	if err := os.MkdirAll(folderDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	volumes.SetWindowsStateDir(stateDir)
+
+	const (
+		initialCred = "shcd_initial_credential_12345678901234567890123"
+		rotatedCred = "shcd_rotated_credential_12345678901234567890123"
+	)
+
+	var mu sync.Mutex
+	currentCred := initialCred
+	recoveredReqID := ""
+	var cableHits atomic.Int32
+	var revokeUnauthorizedHits atomic.Int32
+	var revokeAcceptedHits atomic.Int32
+	sessionRotated := make(chan struct{})
+	var firstSessionOnce atomic.Bool
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		switch r.URL.Path {
+		case "/api/v1/companion/session":
+			var body struct {
+				RequestID string `json:"request_id"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+
+			mu.Lock()
+			isFirst := firstSessionOnce.CompareAndSwap(false, true)
+			if isFirst {
+				// House rotates the credential and stores the recovery request_id,
+				// then the response is lost because Disconnect cancels the request.
+				if auth != initialCred || body.RequestID == "" {
+					mu.Unlock()
+					http.Error(w, "unauthorized", http.StatusUnauthorized)
+					return
+				}
+				currentCred = rotatedCred
+				recoveredReqID = body.RequestID
+				mu.Unlock()
+				close(sessionRotated)
+				<-r.Context().Done()
+				return
+			}
+			// Recovery replay: old credential + matching request_id returns rotated credential.
+			okReplay := auth == initialCred && body.RequestID != "" && body.RequestID == recoveredReqID
+			mu.Unlock()
+			if !okReplay {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"device_id":         "dev-win",
+				"device_credential": rotatedCred,
+				"cable_ticket":      "ticket-recovery-unused",
+				"revision":          1,
+				"policy":            policy.Policy{},
+			})
+		case "/cable":
+			cableHits.Add(1)
+			http.Error(w, "cable must not open during disconnect recovery", http.StatusInternalServerError)
+		case "/api/v1/companion/revoke":
+			mu.Lock()
+			want := currentCred
+			mu.Unlock()
+			if auth != want {
+				revokeUnauthorizedHits.Add(1)
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			revokeAcceptedHits.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer server.Close()
+
+	initial := client.State{
+		URL:        server.URL,
+		DeviceID:   "dev-win",
+		Credential: initialCred,
+	}
+	if err := client.Save(stateDir, initial); err != nil {
+		t.Fatal(err)
+	}
+
+	app := newAppController(stateDir)
+	app.httpClient = server.Client()
+	if err := app.addFolder(folderDir); err != nil {
+		t.Fatal(err)
+	}
+	app.startServiceLoop()
+
+	select {
+	case <-sessionRotated:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for house to rotate credential on /session")
+	}
+
+	// Disconnect cancels the in-flight /session before the rotated credential reaches the client.
+	// tryCompleteRevoke must hit 401 with initialCred, replay PendingSession without opening /cable,
+	// and succeed on /revoke with rotatedCred.
+	app.disconnect()
+	app.shutdown()
+
+	if cableHits.Load() != 0 {
+		t.Fatalf("expected 0 /cable dials during revoke recovery, got %d", cableHits.Load())
+	}
+	if revokeUnauthorizedHits.Load() == 0 {
+		t.Fatalf("expected initial /revoke with stale credential to receive 401")
+	}
+	if revokeAcceptedHits.Load() != 1 {
+		t.Fatalf("expected /revoke to succeed once with recovered credential, got %d", revokeAcceptedHits.Load())
+	}
+	status, _, paired, _, revPending := app.snapshotVisualState()
+	if paired || revPending || status != "Not paired" {
+		t.Fatalf("post-recovery disconnect state = (%q, paired=%v, revPending=%v), want Not paired", status, paired, revPending)
+	}
+	stFinal, err := client.Load(stateDir)
+	if err != nil || !stFinal.Uninstalled || stFinal.RevokePending || stFinal.Credential != "" || stFinal.PendingSession != "" {
+		t.Fatalf("expected cleanly uninstalled state after recovery, got %+v (err=%v)", stFinal, err)
+	}
+}
+
+func TestDisconnectDirectsOwnerToHouseWhenAuthorityUnrecoverable(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "companion")
+	folderDir := filepath.Join(t.TempDir(), "Shared")
+	if err := os.MkdirAll(folderDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	volumes.SetWindowsStateDir(stateDir)
+
+	var sessionHits atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/companion/session":
+			sessionHits.Add(1)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		case "/api/v1/companion/revoke":
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		}
+	}))
+	defer server.Close()
+
+	initial := client.State{
+		URL:        server.URL,
+		DeviceID:   "dev-win",
+		Credential: "shcd_stale_credential_1234567890123456789012345",
+	}
+	if err := client.Save(stateDir, initial); err != nil {
+		t.Fatal(err)
+	}
+
+	app := newAppController(stateDir)
+	app.httpClient = server.Client()
+	if err := app.addFolder(folderDir); err != nil {
+		t.Fatal(err)
+	}
+
+	app.disconnect()
+	status, _, paired, paused, revPending := app.snapshotVisualState()
+	if !paired || !paused || !revPending || !strings.Contains(status, "Revoke in house") {
+		t.Fatalf("expected Revoke in house (access paused), got (%q, paired=%v, paused=%v, revPending=%v)", status, paired, paused, revPending)
+	}
+	app.mu.Lock()
+	fullStatus := app.statusText
+	app.mu.Unlock()
+	if !strings.Contains(fullStatus, "/computers") {
+		t.Fatalf("expected statusText to direct owner to /computers, got %q", fullStatus)
+	}
+	app.shutdown()
+
+	// Durable local block must survive restart and never dial /session.
+	stAfter, err := client.Load(stateDir)
+	if err != nil || !stAfter.Paused || !stAfter.RevokePending || stAfter.Uninstalled {
+		t.Fatalf("expected durable local block after unrecoverable authority error, got %+v (err=%v)", stAfter, err)
+	}
+	app2 := newAppController(stateDir)
+	app2.httpClient = server.Client()
+	app2.startServiceLoop()
+	time.Sleep(300 * time.Millisecond)
+	app2.shutdown()
+	if sessionHits.Load() != 0 {
+		t.Fatalf("fresh controller dialled /session (%d hits) while revoke was pending", sessionHits.Load())
 	}
 }
 
