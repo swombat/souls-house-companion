@@ -14,7 +14,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"syscall"
 	"time"
 )
 
@@ -43,7 +42,7 @@ type Observation struct {
 // Request records an owner request for the service to prompt.
 func Request(dir string) error {
 	// O_NONBLOCK: a FIFO here fails (ENXIO) instead of blocking the CLI.
-	f, err := os.OpenFile(filepath.Join(dir, RequestFile), os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	f, err := openNoFollowNonBlock(filepath.Join(dir, RequestFile), os.O_CREATE|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
@@ -107,7 +106,7 @@ func write(dir string, obs Observation) error {
 func Read(dir string) (Observation, error) {
 	var obs Observation
 	// O_NONBLOCK so a FIFO opens at once and is refused by the check below.
-	f, err := os.OpenFile(filepath.Join(dir, ObservationFile), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := openNoFollowNonBlock(filepath.Join(dir, ObservationFile), os.O_RDONLY, 0)
 	if err != nil {
 		return obs, err
 	}

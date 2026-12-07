@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/swombat/souls-house-companion/internal/client"
@@ -151,7 +150,7 @@ func pairCommand(ctx context.Context, dir, base, name string, specs []string, d 
 	}
 	// The marker is the same deny `pause` writes; state.Paused alone already
 	// keeps serve idle, so a marker that can't be written is not a failure.
-	if marker, err := os.OpenFile(filepath.Join(dir, "paused"), os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW, 0600); err == nil {
+	if marker, err := openNoFollow(filepath.Join(dir, "paused"), os.O_CREATE|os.O_WRONLY, 0600); err == nil {
 		_ = marker.Sync()
 		marker.Close()
 	}

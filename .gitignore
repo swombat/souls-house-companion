@@ -3,3 +3,7 @@
 /dist/
 dist/
 menubar/.build/
+dist/
+cmd/winapp/rsrc_windows_*.syso
+cmd/winsetup/rsrc_windows_*.syso
+cmd/winsetup/payload/*.exe

@@ -111,6 +111,13 @@ func run(args []string) error {
 		}
 		return desktopCommand(home, args[1:])
 	}
+	if args[0] == "folders" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return err
+		}
+		return foldersCommand(defaultStateDir(home), args[1:], os.Stdout)
+	}
 	if args[0] == "accessibility-probe" {
 		// Internal: a fresh process for the service's periodic check.
 		return accessibilityProbe()
@@ -137,7 +144,7 @@ func run(args []string) error {
 	}
 	flags := flag.NewFlagSet("companion", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	dir := flags.String("state-dir", filepath.Join(home, ".local/share/souls-house-companion"), "private state directory")
+	dir := flags.String("state-dir", defaultStateDir(home), "private state directory")
 	base := flags.String("url", "", "HTTPS house origin")
 	requestID := flags.String("request-id", "", "device request ID bound to enrollment")
 	policyFile := flags.String("policy", "", "local ceiling JSON")
@@ -166,6 +173,7 @@ func run(args []string) error {
 		return err
 	}
 	*dir = absolute
+	configureVolumeStateDir(*dir)
 	unit := userUnitPath(home)
 	if args[0] == "pause" || args[0] == "uninstall" {
 		// Independent of the service-held state lock and systemd availability.
@@ -173,7 +181,7 @@ func run(args []string) error {
 		if _, err := client.Load(*dir); err != nil {
 			return err
 		}
-		marker, err := os.OpenFile(filepath.Join(*dir, "paused"), os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
+		marker, err := openNoFollow(filepath.Join(*dir, "paused"), os.O_CREATE|os.O_WRONLY, 0600)
 		if err != nil {
 			return err
 		}
@@ -247,7 +255,7 @@ func run(args []string) error {
 			if err := client.New(nil).Revoke(ctx, state); err != nil {
 				return err
 			}
-			state.Uninstalled, state.Credential, state.PendingSession = true, "", ""
+			state.Uninstalled, state.RevokePending, state.Credential, state.PendingSession = true, false, "", ""
 			if err := client.Save(*dir, state); err != nil {
 				return err
 			}
@@ -377,6 +385,9 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
+		if args[0] == "resume" && state.RevokePending {
+			return errors.New("disconnect is pending; run uninstall to finish revoking this device")
+		}
 		state.Paused = args[0] == "pause"
 		if err := client.Save(*dir, state); err != nil {
 			return err
@@ -388,7 +399,7 @@ func run(args []string) error {
 			}
 			if err := startUserUnit(unit); err != nil {
 				// A failed bootstrap must not silently remove local denial.
-				marker, markerErr := os.OpenFile(filepath.Join(*dir, "paused"), os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
+				marker, markerErr := openNoFollow(filepath.Join(*dir, "paused"), os.O_CREATE|os.O_WRONLY, 0600)
 				if markerErr == nil {
 					markerErr = marker.Sync()
 					marker.Close()
@@ -455,7 +466,7 @@ func serve(dir, unit string) error {
 				return errors.New("locally paused")
 			}
 			current, err := client.Load(dir)
-			if err != nil || current.Paused {
+			if err != nil || current.Paused || current.RevokePending {
 				return errors.New("locally paused")
 			}
 			return nil
@@ -503,7 +514,7 @@ func serve(dir, unit string) error {
 				return err
 			}
 			current, err := client.Load(dir)
-			if err != nil || current.Paused || current.ExecuteLifecycle != state.ExecuteLifecycle || !reflect.DeepEqual(current.Ceiling, state.Ceiling) {
+			if err != nil || current.Paused || current.RevokePending || current.ExecuteLifecycle != state.ExecuteLifecycle || !reflect.DeepEqual(current.Ceiling, state.Ceiling) {
 				return errors.New("local authority changed")
 			}
 			return nil

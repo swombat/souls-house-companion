@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +30,9 @@ func TestDesktopIsIndependentOfOtherKinds(t *testing.T) {
 }
 
 func TestDesktopRunsOnlyTheFetchedPayload(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("desktop automation is Unix/macOS-only and denied on Windows v0")
+	}
 	dir := t.TempDir()
 	os.Chmod(dir, 0700)
 	binDir := filepath.Join(t.TempDir(), "ad")
@@ -76,6 +80,9 @@ func TestDesktopRunsOnlyTheFetchedPayload(t *testing.T) {
 // would never arrive and the operation would time out. The handler sends a
 // result that fits and says why the output is missing.
 func TestDesktopResultAlwaysFitsTheHouseLimit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("desktop automation is Unix/macOS-only and denied on Windows v0")
+	}
 	dir := t.TempDir()
 	os.Chmod(dir, 0700)
 	binDir := filepath.Join(t.TempDir(), "ad")

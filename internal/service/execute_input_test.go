@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -11,6 +12,9 @@ import (
 )
 
 func TestExecuteInputStrictAndBinaryStdin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX execute cwd/runtime is denied on Windows v0")
+	}
 	input, stdin, err := parseExecuteInput([]byte(`{"argv":["printf","a b",""],"cwd":"/tmp","stdin_base64":"AP8="}`))
 	if err != nil || len(input.Argv) != 3 || string(stdin) != "\x00\xff" {
 		t.Fatal("valid argv/binary stdin refused")
@@ -29,6 +33,9 @@ func TestExecuteInputStrictAndBinaryStdin(t *testing.T) {
 }
 
 func TestInputAuthorityIntersectsIndependentGrants(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("execute is denied on Windows v0; covered by TestWindowsExecuteAlwaysDenied")
+	}
 	read := policy.Policy{Residents: []policy.Resident{{ID: "actor", Volumes: []policy.Grant{{Volume: "volume", Access: policy.Read}}}}}
 	write := policy.Policy{Residents: []policy.Resident{{ID: "actor", Volumes: []policy.Grant{{Volume: "volume", Access: policy.Write}}, Execute: true}}}
 	h := &Handler{ExecuteLifecycle: runner.Lifecycle}

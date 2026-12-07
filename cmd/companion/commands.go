@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/swombat/souls-house-companion/internal/client"
@@ -39,8 +38,8 @@ func defaultCommandsDeps() commandsDeps {
 func recordPolicyAudit(dir string, now time.Time) error {
 	// Record the authority act before committing it. Do not record paths,
 	// credential values or file contents in this safe local audit.
-	audit, err := os.OpenFile(filepath.Join(dir, "audit.jsonl"),
-		os.O_WRONLY|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW, 0600)
+	audit, err := openNoFollow(filepath.Join(dir, "audit.jsonl"),
+		os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0600)
 	if err != nil {
 		return err
 	}
@@ -186,7 +185,7 @@ func commandsCommand(ctx context.Context, home string, args []string, d commands
 			return nil
 		}
 		if err := d.startUnit(unit); err != nil {
-			marker, mErr := os.OpenFile(filepath.Join(absDir, "paused"), os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
+			marker, mErr := openNoFollow(filepath.Join(absDir, "paused"), os.O_CREATE|os.O_WRONLY, 0600)
 			if mErr == nil {
 				mErr = marker.Sync()
 				if closeErr := marker.Close(); mErr == nil {

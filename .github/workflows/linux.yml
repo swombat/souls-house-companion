@@ -71,3 +71,21 @@ jobs:
           [ "$("$app/Contents/MacOS/souls-house-companion" version)" = "$(dist/companion-darwin-arm64 version)" ]
       - name: Darwin client, service and command tests (run, not just compiled)
         run: go test ./internal/client/ ./internal/service/ ./cmd/companion/
+
+  windows:
+    # Runs the Windows path-boundary, state/owner, and Win32 app lifecycle tests
+    # on a real Windows runner instead of only cross-compiling from Linux.
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.27.2'
+          cache: true
+      - name: Vet
+        run: go vet ./...
+      - name: Windows tests
+        run: go test -v ./internal/client ./internal/linuxfs ./internal/volumes ./internal/service ./internal/policy ./internal/winres ./cmd/winapp
+      - name: Build Windows binaries
+        run: go build ./cmd/companion ./cmd/winapp ./cmd/winsetup ./cmd/winrsrc

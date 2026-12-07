@@ -73,6 +73,9 @@ type Client struct {
 	Save func(State) error
 	// BeforeDelivery checks local pause/mount/policy again after I/O.
 	BeforeDelivery func() error
+	// OnReady is called once per connection after the house's ready frame is
+	// validated and the ceiling report has been written.
+	OnReady func()
 	// IdleLimit is how long a connection may go without any frame before it
 	// is treated as dead. Action Cable pings every 3 seconds, so silence
 	// means a half-open socket (typically after the Mac slept), and without
@@ -192,7 +195,7 @@ func (c *Client) runOnce(ctx context.Context, state *State, shutdownGrace time.D
 	if state.Uninstalled {
 		return ErrAuthority
 	}
-	if state.Paused {
+	if state.Paused || state.RevokePending {
 		return errors.New("locally paused")
 	}
 	if c.Save == nil || c.Handler == nil {
@@ -334,6 +337,9 @@ func (c *Client) runOnce(ctx context.Context, state *State, shutdownGrace time.D
 				executeLifecycleReport(connectionState.ExecuteLifecycle, connectionState.Ceiling, request.Policy)); err != nil ||
 				conn.Write(ctx, websocket.MessageText, frame) != nil {
 				return ErrTransport
+			}
+			if c.OnReady != nil {
+				c.OnReady()
 			}
 			continue
 		}

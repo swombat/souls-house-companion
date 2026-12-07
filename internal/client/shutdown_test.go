@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -250,6 +251,9 @@ func TestExecuteWorkerTrackingReleasesCompletedEntries(t *testing.T) {
 // Like serve, the child uses NotifyContext and does not leave its RunOnce call
 // until it returns. A real SIGTERM must not terminate independent cleanup.
 func TestExecuteShutdownOnServiceSignal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX SIGTERM signal delivery is not supported on Windows")
+	}
 	if dir := os.Getenv("COMPANION_SHUTDOWN_SIGNAL_FIXTURE"); dir != "" {
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 		defer stop()

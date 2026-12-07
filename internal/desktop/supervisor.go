@@ -13,7 +13,6 @@ import (
 	"runtime"
 	"strconv"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/swombat/souls-house-companion/internal/policy"
@@ -345,7 +344,7 @@ func (s *Supervisor) run(parent context.Context, resident, generation string, st
 	out := &bounded{limit: OutputLimit}
 	errCount := &counter{}
 	cmd.Stdout, cmd.Stderr = out, errCount
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	setProcessGroup(cmd)
 	// A descendant holding stdout open must not keep the call alive once the
 	// leader has exited; the group is killed right after.
 	cmd.WaitDelay = 500 * time.Millisecond
@@ -360,16 +359,16 @@ func (s *Supervisor) run(parent context.Context, resident, generation string, st
 	select {
 	case <-waited:
 	case <-ctx.Done():
-		_ = syscall.Kill(-pgid, syscall.SIGTERM)
+		terminateProcessGroup(pgid)
 		select {
 		case <-waited:
 		case <-time.After(killGrace):
-			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			killProcessGroup(pgid)
 			<-waited
 		}
 	}
 	// No agent-desktop process outlives its call.
-	_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	killProcessGroup(pgid)
 	cancel()
 	<-watchDone
 	sr.StderrBytes = errCount.n
@@ -417,29 +416,3 @@ func (b *bounded) Write(p []byte) (int, error) {
 type counter struct{ n int }
 
 func (c *counter) Write(p []byte) (int, error) { c.n += len(p); return len(p), nil }
-
-// checkBinary refuses a binary (or its helper) that someone other than the
-// owner could have replaced.
-func checkBinary(path string) error {
-	if !filepath.IsAbs(path) {
-		return errors.New("absolute path required")
-	}
-	dir := filepath.Dir(path)
-	for _, p := range []string{dir, path, filepath.Join(dir, "agent-desktop-macos-helper")} {
-		st, err := os.Lstat(p)
-		if err != nil {
-			if p != path && p != dir && errors.Is(err, os.ErrNotExist) {
-				continue // the helper is optional on other platforms/builds
-			}
-			return err
-		}
-		stat, ok := st.Sys().(*syscall.Stat_t)
-		if !ok || stat.Uid != uint32(os.Geteuid()) || st.Mode().Perm()&0022 != 0 {
-			return errors.New("agent-desktop must be owned by this user and not group/world writable")
-		}
-		if p == dir && !st.IsDir() || p != dir && !st.Mode().IsRegular() {
-			return errors.New("agent-desktop path has the wrong type")
-		}
-	}
-	return nil
-}
