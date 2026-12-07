@@ -523,7 +523,7 @@ jobs:
           set -euo pipefail
           gh release create "$TAG" --repo "$REPO" --draft --verify-tag \
             --title "$TAG" \
-            --notes "Signed and notarised darwin/arm64 build (the .dmg is the download: open it, drag souls.house to Applications, open it), plus linux/amd64 and linux/arm64 tarballs, plus Windows amd64 and arm64 installers. The Windows installers are NOT code-signed: SmartScreen warns the first time (More info → Run anyway); check the file against SHA256SUMS. Draft: open it on a clean Mac before publishing or linking." \
+            --notes "Signed and notarised darwin/arm64 build (the .dmg is the download: open it, drag souls.house to Applications, open it), plus linux/amd64 and linux/arm64 tarballs, plus Windows amd64 and arm64 installers. The Windows installers are NOT code-signed, so SmartScreen may warn about or block them; SHA256SUMS checks the download, not the publisher. Draft: open it on a clean Mac before publishing or linking." \
             release/souls.house-*-darwin-arm64.dmg release/souls-house-companion-*-darwin-arm64.zip \
             release/*-linux-*.tar.gz release/install-linux.sh release/*-windows-*-setup.exe release/SHA256SUMS
 
@@ -583,7 +583,7 @@ jobs:
           fi
           gh release create "$tag" --repo "$REPO" --prerelease --target "$SHA" \
             --title "Early build, UNSIGNED ($tag)" \
-            --notes "Mac: not signed or notarised by Apple. macOS blocks it the first time: System Settings → Privacy & Security → Open Anyway. Each update asks for Accessibility again. Replaced by the signed build once Apple approves. Linux: static amd64 and arm64 tarballs (Linux has no signing step); early build, see README.md inside. Windows: amd64 and arm64 installers, not code-signed; SmartScreen warns the first time (More info → Run anyway). sha256 for every file is in SHA256SUMS." \
+            --notes "Mac: not signed or notarised by Apple. macOS blocks it the first time: System Settings → Privacy & Security → Open Anyway. Each update asks for Accessibility again. Replaced by the signed build once Apple approves. Linux: static amd64 and arm64 tarballs (Linux has no signing step); early build, see README.md inside. Windows: amd64 and arm64 installers, not code-signed, so SmartScreen may warn about or block them; SHA256SUMS checks the download, not the publisher. sha256 for every file is in SHA256SUMS." \
             release/*-UNSIGNED.zip release/*-linux-*.tar.gz release/install-linux.sh release/*-windows-*-setup.exe release/SHA256SUMS
           {
             echo "### Early unsigned prerelease: $tag"

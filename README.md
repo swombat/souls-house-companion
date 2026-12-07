@@ -69,7 +69,7 @@ amd64 and arm64 (`scripts/build-windows.sh`), checks each file's PE machine
 type and that it carries the version, and renames them
 `souls-house-companion-<version>-windows-<arch>-setup.exe`. **The Windows
 installers are not code-signed**: there is no Authenticode certificate, so
-SmartScreen warns the first time one is run. Signing on the Mac side does not
+SmartScreen may warn about or block them. Signing on the Mac side does not
 change that. They ship in whichever release the Mac build does, and their sums
 are appended to the same `SHA256SUMS`; the sum checks that the download is the
 file this workflow built, and is not a substitute for a signature.
