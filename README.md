@@ -38,7 +38,10 @@ fixture tests do not establish actual-host subvolume or lifecycle acceptance.
 No installed service or completed Dell acceptance is claimed by this source
 change. A Linux-cross-built macOS command-line preview is under development;
 see [its boundaries and acceptance gates](docs/macos.md). No Mac runtime
-acceptance or Windows support is claimed.
+acceptance is claimed. The Windows companion is read-only (no writes, no
+execute, no desktop control) and per-user; it has passed `drives`, `list`,
+`stat`, `read` and `search` on one Windows 11 guest against an isolated house,
+which is a test receipt, not a support claim.
 
 ## Releases
 
@@ -60,6 +63,16 @@ type; `docs/linux.md` goes inside as README.md). Linux has no signing step:
 the tarballs ship in whichever release the Mac build does (the signed draft,
 or the early-unsigned prerelease), and their sums are appended to the same
 `SHA256SUMS`.
+
+A `windows` job on `ubuntu-24.04` cross-builds the Windows installers for
+amd64 and arm64 (`scripts/build-windows.sh`), checks each file's PE machine
+type and that it carries the version, and renames them
+`souls-house-companion-<version>-windows-<arch>-setup.exe`. **The Windows
+installers are not code-signed**: there is no Authenticode certificate, so
+SmartScreen warns the first time one is run. Signing on the Mac side does not
+change that. They ship in whichever release the Mac build does, and their sums
+are appended to the same `SHA256SUMS`; the sum checks that the download is the
+file this workflow built, and is not a substitute for a signature.
 
 Repository secrets, all six or none (a partial set fails the run): `APPLE_DEVELOPER_ID_P12_BASE64`,
 `APPLE_DEVELOPER_ID_P12_PASSWORD`, `APPLE_TEAM_ID`, `APPLE_NOTARY_KEY_ID`,
