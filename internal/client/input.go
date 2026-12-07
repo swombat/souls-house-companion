@@ -23,7 +23,9 @@ const deadlineSkew = 60 * time.Second
 // after the house has given up on it; for a read that costs a wasted result,
 // for a mutation it is a change the house never sees confirmed. Mutations keep
 // the exact ceiling until they have a freshness check of their own (Mira, #58).
-var skewTolerant = map[string]bool{"read": true, "stat": true, "list": true, "search": true}
+// The list is the house's CompanionOperation::READ_KINDS; cycle-05 (jngnxJ, 6 Dec
+// 2026) found drives missing from it on a guest 2.35s behind.
+var skewTolerant = map[string]bool{"drives": true, "read": true, "stat": true, "list": true, "search": true}
 
 // localDeadline is the deadline this device works to for r. It is never later
 // than the operation's own maximum from now, so the allowance widens what is

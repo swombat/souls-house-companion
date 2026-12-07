@@ -89,7 +89,7 @@ func TestExecuteDeadlineDoesNotWidenFileDeadline(t *testing.T) {
 // every read 1.1s behind.
 func TestReadOnlyDeadlinesTolerateClockSkewWithoutWideningWork(t *testing.T) {
 	now := time.Now()
-	for _, operation := range []string{"read", "stat", "list", "search"} {
+	for _, operation := range []string{"drives", "read", "stat", "list", "search"} {
 		d, ok := localDeadline(Request{Operation: operation, Deadline: now.Add(31100 * time.Millisecond)}, now)
 		if !ok {
 			t.Fatalf("%s: 30s deadline from a house 1.1s ahead refused", operation)
