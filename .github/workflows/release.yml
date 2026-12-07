@@ -12,7 +12,7 @@ name: Companion release
 # Linux has no signing step, and they ship in whichever release the Mac build does.
 # The windows job cross-builds the Windows installers (amd64 and arm64) on Linux
 # with scripts/build-windows.sh. They are NOT code-signed (no Authenticode
-# certificate exists yet), so SmartScreen warns on first run; they also ship in
+# certificate exists yet), so SmartScreen may warn or block; they also ship in
 # whichever release the Mac build does, with their sums in the same SHA256SUMS.
 # See "Releases" in README.md.
 
