@@ -26,6 +26,11 @@ func (h *Handler) ErrorCode(err error) string {
 		return "symlink"
 	case errors.Is(err, fs.ErrNotExist):
 		return "not_found"
+	case errors.Is(err, linuxfs.ErrInvalidPath):
+		// The requested path itself is malformed (for example "" where the
+		// volume root is "."). It names the caller's mistake, not anything on
+		// this device.
+		return "invalid"
 	}
 	return ""
 }

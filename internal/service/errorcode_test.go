@@ -30,6 +30,8 @@ func TestErrorCodeNamesFixedClassesAndPutsProtectionFirst(t *testing.T) {
 		{"symlink", linuxfs.ErrSymlink, "symlink"},
 		{"missing", os.ErrNotExist, "not_found"},
 		{"wrapped missing", &os.PathError{Op: "openat", Path: "Users/x/nope", Err: os.ErrNotExist}, "not_found"},
+		{"invalid path", linuxfs.ErrInvalidPath, "invalid"},
+		{"protected beats invalid", errors.Join(linuxfs.ErrInvalidPath, linuxfs.ErrProtected), "protected"},
 		{"bounds stays generic", linuxfs.ErrBounds, ""},
 		{"mount stays generic", linuxfs.ErrMount, ""},
 		{"raw error stays generic", errors.New("Users/x/Library: permission denied"), ""},

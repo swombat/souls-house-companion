@@ -432,7 +432,7 @@ func (c *Client) runOnce(ctx context.Context, state *State, shutdownGrace time.D
 var errUnavailable = errors.New("companion worker capacity unavailable")
 
 // errDeadline refuses one operation whose deadline is already past, or too far
-// ahead, by this device's clock. It reports as the generic "failed".
+// ahead, by this device's clock. It reports as "clock".
 var errDeadline = errors.New("companion operation deadline out of range")
 
 // deadlineRefusalReport bounds the synchronous report of a deadline refusal,
@@ -450,12 +450,18 @@ type ErrorClassifier interface {
 }
 
 var safeErrorCodes = map[string]bool{
-	"protected": true, "denied": true, "symlink": true, "not_found": true,
+	"protected": true, "denied": true, "symlink": true, "not_found": true, "invalid": true,
 }
 
 func (c *Client) errorCode(failure error) string {
 	if errors.Is(failure, errUnavailable) {
 		return "unavailable"
+	}
+	if errors.Is(failure, errDeadline) {
+		// The deadline was out of range on arrival: usually this device's
+		// clock disagreeing with the house's (a bare "failed" once hid a clock
+		// nine hours off), occasionally a very late delivery.
+		return "clock"
 	}
 	if classifier, ok := c.Handler.(ErrorClassifier); ok {
 		if code := classifier.ErrorCode(failure); safeErrorCodes[code] {

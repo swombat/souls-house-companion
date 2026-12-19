@@ -106,6 +106,13 @@ func (h *Handler) scan(ctx context.Context, root *linuxfs.Root, request client.R
 			if errors.Is(err, linuxfs.ErrDirectoryChanged) || errors.Is(err, volumes.ErrMountChanged) || errors.Is(err, linuxfs.ErrClosed) {
 				return out, err
 			}
+			// A malformed requested path is the caller's mistake, not an
+			// unreadable directory: refuse it so the house can say so, rather
+			// than answering "nothing here, one skipped". ("" is not the
+			// root; "." is.)
+			if errors.Is(err, linuxfs.ErrInvalidPath) && current.Path == args.Path && current.Cursor == nil {
+				return out, err
+			}
 			s.Skipped++
 			s.Queue = s.Queue[1:]
 			continue
