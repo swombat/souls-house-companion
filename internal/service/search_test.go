@@ -307,6 +307,28 @@ func TestScanMissingDirectoryIsIncompleteNotEmptyComplete(t *testing.T) {
 	}
 }
 
+// "" is not the volume root ("." is). A resident who lists "" must be told the
+// path is invalid, not shown an empty, incomplete listing with one skipped
+// directory.
+func TestScanInvalidRequestedPathIsRefusedNotSkipped(t *testing.T) {
+	dir := t.TempDir()
+	scanFixtureFile(t, filepath.Join(dir, "visible"))
+	root := scanFixtureRoot(t, dir)
+	h := &Handler{}
+	for _, recursive := range []bool{false, true} {
+		_, err := h.scan(context.Background(), root, scanFixtureRequest(), scanFixturePolicy(),
+			arguments{Volume: "fixture-volume", Path: "", Limit: 5}, recursive)
+		if !errors.Is(err, linuxfs.ErrInvalidPath) || h.ErrorCode(err) != "invalid" {
+			t.Fatalf("recursive=%v: empty path = %v (code %q), want invalid", recursive, err, h.ErrorCode(err))
+		}
+		out, err := h.scan(context.Background(), root, scanFixtureRequest(), scanFixturePolicy(),
+			arguments{Volume: "fixture-volume", Path: ".", Limit: 5}, recursive)
+		if err != nil || !slices.Contains(out.Paths, "visible") {
+			t.Fatalf("recursive=%v: root listing = %+v %v", recursive, out, err)
+		}
+	}
+}
+
 func TestScanWorkBudgetProducesResumableIncomplete(t *testing.T) {
 	dir := t.TempDir()
 	for i := range 2100 {

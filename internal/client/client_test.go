@@ -492,8 +492,8 @@ func TestOutOfRangeDeadlineFailsOneOperationNotTheConnection(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	for _, id := range []string{"past", "far", "mutation"} {
-		if got := results[id]; got.errorCode != "failed" || got.body != "" {
-			t.Fatalf("%s: got %+v, want an empty failed result", id, got)
+		if got := results[id]; got.errorCode != "clock" || got.body != "" {
+			t.Fatalf("%s: got %+v, want an empty clock result", id, got)
 		}
 		if _, ran := handled.Load(id); ran {
 			t.Fatalf("%s: out-of-range operation reached the handler", id)

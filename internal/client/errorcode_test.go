@@ -48,8 +48,9 @@ func TestResultSendsOnlyAllowlistedErrorCodes(t *testing.T) {
 	state := State{URL: server.URL, DeviceID: "device", Credential: "shcd_test"}
 	failure := errors.New("Users/someone/Library/secret: no such file or directory")
 	for answer, want := range map[string]string{
-		"protected": "protected", "denied": "denied", "symlink": "symlink", "not_found": "not_found",
-		"": "failed", "PROTECTED": "failed", "unavailable": "failed", "ok": "failed",
+		"protected": "protected", "denied": "denied", "symlink": "symlink", "not_found": "not_found", "invalid": "invalid",
+		"clock": "failed",
+		"":      "failed", "PROTECTED": "failed", "unavailable": "failed", "ok": "failed",
 		"Users/someone/Library/secret": "failed", failure.Error(): "failed", "protected\r\nX-Evil: 1": "failed",
 	} {
 		answer := answer
