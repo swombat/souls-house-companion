@@ -85,9 +85,12 @@ export function nativeWire() {
     switchOff() {
       send({ type: 'switch_state', browser_enabled: false });
     },
-    call(verb, params) {
+    cancelLatest() {
+      send({type:'cancel',op_id:`browser-acceptance-${sequence}`,step_id:1});
+    },
+    call(verb, params, timeout = 10_000) {
       const op_id = `browser-acceptance-${++sequence}`;
-      const deadline_ms = Date.now() + 10_000;
+      const deadline_ms = Date.now() + timeout;
       return new Promise((resolve, reject) => {
         const complete = (error, result) => {
           clearTimeout(timer);

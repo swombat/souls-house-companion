@@ -215,6 +215,24 @@ async function scenario(cdp, wire, origin) {
     assert.equal(backgroundTab?.window_id, foregroundTab.window_id);
     assert.equal(backgroundTab.active, false, 'background browser tab became active');
 
+    await back.eval(`{
+      const el = document.querySelector('input');
+      el.value = 'abcXYZ'; el.setSelectionRange(3,3);
+    }`);
+    for (const key of ['.', "'", '(', '!', 'Shift+a']) await success('press',{tab_id,key});
+    assert.equal(await back.eval("document.querySelector('input').value"), "abc.'(!AXYZ");
+    const failure = await wire.call('eval',{tab_id,expression:'nope.x'});
+    assert.equal(failure.error,'evaluation_failed');
+    assert.match(failure.message,/ReferenceError/);
+    assert.equal((await wire.call('close',{tab_id},-1)).error,'deadline');
+    const cancelled = wire.call('eval',{tab_id,expression:'window.inFlight=true; new Promise(()=>{})'});
+    await until('expression dispatched before cancel', () => back.eval('window.inFlight === true'));
+    wire.cancelLatest();
+    assert.equal((await cancelled).error,'outcome_unknown');
+    await success('navigate',{tab_id,url:backURL});
+    const responses = (await success('network',{tab_id})).data.entries;
+    assert(responses.some(r => r.url === backURL && r.status === 200));
+    await back.eval(`document.querySelector('input').value = ${JSON.stringify(backgroundText)}`);
     await back.eval(`document.body.insertAdjacentHTML('beforeend',
       '<input type="password" value="password-sentinel"><div style="-webkit-text-security:disc">masked-sentinel</div>')`);
     for (const mode of ['interactive','text','all']) {
@@ -226,7 +244,7 @@ async function scenario(cdp, wire, origin) {
     const hanging = wire.call('eval',{tab_id,expression:'window.started=true; new Promise(()=>{})'});
     await until('in-flight expression', () => back.eval('window.started === true'));
     wire.switchOff();
-    assert.equal((await hanging).error,'disabled');
+    assert.equal((await hanging).error,'outcome_unknown');
     for (const [verb, params] of [
       ['open', { url: backURL }],
       ['read_page', { tab_id }],

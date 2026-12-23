@@ -1,4 +1,5 @@
 import {page} from "./page.js";
+import {keyEvents} from "./keys.js";
 
 const attached = new Map();
 const web = url => /^https?:\/\//i.test(url);
@@ -34,7 +35,7 @@ chrome.debugger.onEvent.addListener(({tabId}, method, p) => {
   for (const rows of [state.console, state.network]) if (rows.length > 200) rows.shift();
 });
 
-async function debug(tab, verb, check, work) {
+async function debug(tab, verb, check, mutating, work) {
   const tabId = tab.id;
   let state = attached.get(tabId);
   const fresh = !state;
@@ -46,6 +47,8 @@ async function debug(tab, verb, check, work) {
   const send = (method, params = {}) => {
     check();
     if (attached.get(tabId) !== state) throw Error("detached");
+    if (method.startsWith("Input.") || method === "Runtime.evaluate" ||
+        method === "Page.handleJavaScriptDialog") mutating();
     return chrome.debugger.sendCommand({tabId},method,params);
   };
   try {
@@ -91,7 +94,7 @@ async function loaded(id, check) {
   }
 }
 
-export async function run({verb,params:p,resident}, profile_id, primary, session, check) {
+export async function run({verb,params:p,resident}, profile_id, primary, session, check, mutating) {
   const id = p.tab_id;
   const data = fields => ({data:{profile_id,tab_id:id,...fields}});
   if (verb === "tabs") {
@@ -104,7 +107,13 @@ export async function run({verb,params:p,resident}, profile_id, primary, session
   }
   if (verb === "open") {
     requireValid(typeof p.url === "string" && web(p.url) && resident);
-    const tab = await chrome.tabs.create({url:p.url,active:false});
+    const windows = (await chrome.windows.getAll({windowTypes:["normal"]})).filter(w => !w.incognito);
+    const target = windows.find(w => w.focused) || windows[0];
+    // Choose before dispatch rather than retrying an ambiguous creation error.
+    mutating();
+    const tab = target
+      ? await chrome.tabs.create({windowId:target.id,url:p.url,active:false})
+      : (await chrome.windows.create({url:p.url,focused:false})).tabs[0];
     check();
     const [existing] = await chrome.tabGroups.query({windowId:tab.windowId,title:resident});
     check();
@@ -118,22 +127,31 @@ export async function run({verb,params:p,resident}, profile_id, primary, session
   check();
   if (!web(tab.url) || tab.incognito) throw Error("unsupported_tab");
   if (verb === "close") {
+    mutating();
     await chrome.tabs.remove(id);
     return data({closed:true});
   }
-  if (verb === "navigate") {
-    if (p.url && !p.action && web(p.url)) await chrome.tabs.update(id,{url:p.url});
-    else if (!p.url && p.action === "back") await chrome.tabs.goBack(id);
-    else if (!p.url && p.action === "forward") await chrome.tabs.goForward(id);
-    else if (!p.url && p.action === "reload") await chrome.tabs.reload(id);
-    else throw Error("invalid");
-    return data(await loaded(id,check));
+  if (verb === "screenshot") {
+    const win = await chrome.windows.get(tab.windowId);
+    check();
+    if (win.state === "minimized") throw Error("window_minimized");
   }
   if (["read_page","find"].includes(verb)) return data(await page(id,verb,p,session));
-  return debug(tab,verb,check,async (send,state) => {
+  return debug(tab,verb,check,mutating,async (send,state) => {
     switch (verb) {
+    case "navigate": {
+      requireValid((typeof p.url === "string" && web(p.url) && !p.action) ||
+        (!p.url && ["back","forward","reload"].includes(p.action)));
+      mutating();
+      if (p.url) await chrome.tabs.update(id,{url:p.url});
+      else if (p.action === "back") await chrome.tabs.goBack(id);
+      else if (p.action === "forward") await chrome.tabs.goForward(id);
+      else await chrome.tabs.reload(id);
+      return data(await loaded(id,check));
+    }
     case "click":
     case "scroll": {
+      if (p.ref) mutating(); // Resolving a ref may scroll it into view.
       const {x,y} = p.ref ? await page(id,"resolve",p,session) : p;
       requireValid(Number.isFinite(x) && Number.isFinite(y) && x >= 0 && y >= 0);
       if (verb === "scroll") {
@@ -151,21 +169,9 @@ export async function run({verb,params:p,resident}, profile_id, primary, session
       break;
     }
     case "press": {
-      requireValid(typeof p.key === "string");
-      const parts = p.key.split("+");
-      const key = parts.pop();
-      const bits = {Alt:1,Control:2,Ctrl:2,Meta:4,Shift:8};
-      requireValid(parts.every(s => Object.hasOwn(bits,s)));
-      const modifiers = parts.reduce((m,s) => m | bits[s],0);
-      const special = {Enter:13,Tab:9,Escape:27,Backspace:8,Delete:46,ArrowLeft:37,
-        ArrowRight:39,ArrowUp:38,ArrowDown:40,Home:36,End:35,PageUp:33,PageDown:34,Space:32};
-      requireValid(key.length === 1 || Object.hasOwn(special,key));
-      const windowsVirtualKeyCode = special[key] ?? key.toUpperCase().charCodeAt(0);
-      const fields = {key:key === "Space" ? " " : key,modifiers,windowsVirtualKeyCode};
-      const text = modifiers & 7 ? "" : key === "Enter" ? "\r" :
-        fields.key.length === 1 ? fields.key : "";
-      await send("Input.dispatchKeyEvent",{...fields,type:text ? "keyDown" : "rawKeyDown",text});
-      await send("Input.dispatchKeyEvent",{...fields,type:"keyUp"});
+      const {os} = await chrome.runtime.getPlatformInfo();
+      for (const event of keyEvents(p.key,os === "mac"))
+        await send("Input.dispatchKeyEvent",event);
       break;
     }
     case "dialog":
@@ -185,12 +191,17 @@ export async function run({verb,params:p,resident}, profile_id, primary, session
       const {result,exceptionDetails} = await send("Runtime.evaluate",{
         expression:p.expression,awaitPromise:p.await_promise ?? true,returnByValue:true
       });
-      if (exceptionDetails) throw Error("evaluation_failed");
+      if (exceptionDetails) throw Object.assign(Error("evaluation_failed"), {
+        detail:exceptionDetails.exception?.description || exceptionDetails.text
+      });
       return data({value:result.value ?? result.unserializableValue ?? null});
     }
     case "type":
       requireValid(typeof p.text === "string");
-      if (p.ref || p.clear) await page(id,"focus",p,session);
+      if (p.ref || p.clear) {
+        mutating();
+        await page(id,"focus",p,session);
+      }
       await send("Input.insertText",{text:p.text});
       break;
     case "screenshot": {

@@ -83,11 +83,21 @@ async function receive(native, msg) {
     native.postMessage(frame);
   }
   if (!enabled || current || !Number.isSafeInteger(deadline_ms) ||
-      deadline_ms <= Date.now() || !params || (params.profile_id && params.profile_id !== profile))
+      !params || (params.profile_id && params.profile_id !== profile))
     return reply({ok:false,error:!enabled ? "disabled" : current ? "busy" : "invalid"});
+  if (deadline_ms <= Date.now()) return reply({ok:false,error:"deadline"});
 
   const controller = new AbortController();
   const {signal} = controller;
+  let dispatched = false;
+  function check() {
+    signal.throwIfAborted();
+    if (Date.now() >= deadline_ms) throw Error("deadline");
+  }
+  function mutating() {
+    check();
+    dispatched = true;
+  }
   current = {op_id, step_id, abort(reason) {
     controller.abort(new Error(reason));
     detach(params.tab_id);
@@ -95,16 +105,17 @@ async function receive(native, msg) {
   const timeout = setTimeout(() => current.abort("deadline"), deadline_ms - Date.now());
   try {
     const result = await Promise.race([
-      run(msg, profile, primary, session, () => {
-        signal.throwIfAborted();
-        if (Date.now() >= deadline_ms) throw Error("deadline");
-      }),
+      run(msg, profile, primary, session, check, mutating),
       new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)))
     ]);
+    check();
     reply({ok:true,...result});
   } catch (e) {
+    if (dispatched && (signal.aborted || e.message === "deadline"))
+      return reply({ok:false,error:"outcome_unknown",message:"Chrome may have acted. Check before retrying."});
     const error = /^[a-z_]{1,60}$/.test(e.message) ? e.message : "chrome_error";
-    reply({ok:false,error,message:error.replaceAll("_"," "),open_dialog:e.dialog});
+    const message = e.detail || (error === "chrome_error" ? e.message : error.replaceAll("_"," "));
+    reply({ok:false,error,message:String(message).slice(0,512),open_dialog:e.dialog});
   } finally {
     clearTimeout(timeout);
     current = undefined;
