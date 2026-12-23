@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 
+	"github.com/swombat/souls-house-companion/internal/browser"
 	"github.com/swombat/souls-house-companion/internal/linuxfs"
 	"github.com/swombat/souls-house-companion/internal/policy"
 )
@@ -20,13 +21,13 @@ func (h *Handler) ErrorCode(err error) string {
 		return ""
 	case errors.Is(err, linuxfs.ErrProtected):
 		return "protected"
-	case errors.Is(err, ErrDenied), errors.Is(err, policy.ErrDenied):
+	case errors.Is(err, ErrDenied), errors.Is(err, policy.ErrDenied), errors.Is(err, browser.ErrDenied):
 		return "denied"
 	case errors.Is(err, linuxfs.ErrSymlink):
 		return "symlink"
 	case errors.Is(err, fs.ErrNotExist):
 		return "not_found"
-	case errors.Is(err, linuxfs.ErrInvalidPath):
+	case errors.Is(err, linuxfs.ErrInvalidPath), errors.Is(err, browser.ErrInvalid):
 		// The requested path itself is malformed (for example "" where the
 		// volume root is "."). It names the caller's mistake, not anything on
 		// this device.

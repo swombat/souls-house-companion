@@ -324,6 +324,15 @@ func setupCommand(ctx context.Context, home string, args []string, d setupDeps) 
 	// Optional system tray installation.
 	trayNote := setupTray(ctx, d, *trayMode)
 
+	// Unpack embedded Chrome extension and register Native Messaging host manifest.
+	var exePath string
+	if d.executable != nil {
+		if p, err := d.executable(); err == nil {
+			exePath = p
+		}
+	}
+	installBrowserHostBestEffort(home, absDir, exePath)
+
 	// Optional systemd lingering offer.
 	lingerNote := setupLinger(ctx, reader, d, *lingerMode, canPrompt)
 

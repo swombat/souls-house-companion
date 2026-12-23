@@ -75,3 +75,22 @@ func TestMoveRequiresSourceWrite(t *testing.T) {
 		t.Fatal("move with both writes denied")
 	}
 }
+
+func TestRemoteAllowsBrowser(t *testing.T) {
+	p := Policy{Residents: []Resident{
+		{ID: "mira", Browser: true},
+		{ID: "lume", Desktop: true, Execute: true, Volumes: []Grant{{Volume: "v", Access: Write}}},
+	}}
+	if !RemoteAllowsBrowser(p, "mira") {
+		t.Fatal("granted resident denied")
+	}
+	if RemoteAllowsBrowser(p, "lume") {
+		t.Fatal("desktop/execute/write implied browser")
+	}
+	if RemoteAllowsBrowser(p, "") || RemoteAllowsBrowser(p, "reed") {
+		t.Fatal("ungranted or empty resident allowed")
+	}
+	if LocalCeilingValid(p) == nil {
+		t.Fatal("local ceiling accepted browser=true")
+	}
+}

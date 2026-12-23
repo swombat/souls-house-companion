@@ -13,6 +13,8 @@ public struct Snapshot: Equatable {
     /// Whether this Mac lets residents run commands (the local execute
     /// lifecycle contract is accepted). Nil when status can't say.
     public var executeAccepted: Bool? = nil
+    /// Whether the local Chrome browser bridge switch is enabled. Nil when status can't say.
+    public var browserEnabled: Bool? = nil
     public var lastAction: String? = nil
     public var companionReachable = false
 
@@ -46,6 +48,7 @@ public func makeSnapshot(status: CLIResult, desktop: CLIResult, clock: DateForma
            let accepted = st["accepted_execute_lifecycle"] as? String {
             s.executeAccepted = accepted == contract
         }
+        s.browserEnabled = st["browser_enabled"] as? Bool
     }
     guard desktop.succeeded, let d = object(desktop.output), let on = d["on"] as? Bool else {
         return s

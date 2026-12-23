@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/swombat/souls-house-companion/internal/axtrust"
+	"github.com/swombat/souls-house-companion/internal/browser"
 	"github.com/swombat/souls-house-companion/internal/client"
 	"github.com/swombat/souls-house-companion/internal/desktop"
 	"github.com/swombat/souls-house-companion/internal/linuxfs"
@@ -45,6 +46,21 @@ func main() {
 }
 
 func run(args []string) error {
+	// Chrome Native Messaging invokes the host binary with the calling extension
+	// origin as argv[1] (chrome-extension://<id>/).
+	if len(args) >= 1 && strings.HasPrefix(args[0], "chrome-extension://") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return err
+		}
+		stateDir := os.Getenv("SOULS_HOUSE_COMPANION_STATE_DIR")
+		if stateDir == "" {
+			stateDir = defaultStateDir(home)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+		defer stop()
+		return browser.RunNativeHost(ctx, args[0], stateDir, os.Stdin, os.Stdout)
+	}
 	if len(args) == 0 {
 		return newUserError("companion: command required — run 'souls-house-companion --help' for usage", nil)
 	}
@@ -110,6 +126,16 @@ func run(args []string) error {
 			return err
 		}
 		return desktopCommand(home, args[1:])
+	}
+	if args[0] == "browser" {
+		if len(args) > 1 && isHelpFlag(args[1]) {
+			return writeHelp(os.Stdout, "browser")
+		}
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return err
+		}
+		return browserCommand(home, args[1:])
 	}
 	if args[0] == "folders" {
 		home, err := os.UserHomeDir()
@@ -329,7 +355,11 @@ func run(args []string) error {
 		if !*user {
 			return newUserError("companion install: pass --user (only user installation is supported)", nil)
 		}
-		return installUnit(unit, *dir)
+		if err := installUnit(unit, *dir); err != nil {
+			return err
+		}
+		installBrowserHostBestEffort(home, *dir, "")
+		return nil
 	case "status":
 		state, err := client.Load(*dir)
 		if err != nil {
@@ -344,6 +374,7 @@ func run(args []string) error {
 				"version": version, "device_id": state.DeviceID, "paused": paused,
 				"enrolled": !state.Uninstalled, "ceiling": state.Ceiling,
 				"execute_lifecycle": runner.Lifecycle, "accepted_execute_lifecycle": state.ExecuteLifecycle,
+				"browser_enabled": browser.IsEnabled(*dir),
 			}
 			if axtrust.Supported {
 				localStatus["accessibility"] = accessibilityStatus(*dir)
@@ -460,17 +491,25 @@ func serve(dir, unit string) error {
 	if err := errors.Join(desktop.ReconcileAtStartup(dir, time.Now()), desktop.WipeRoots(dir)); err != nil {
 		return err
 	}
+	pausedCheck := func() error {
+		if _, err := os.Lstat(filepath.Join(dir, "paused")); !os.IsNotExist(err) {
+			return errors.New("locally paused")
+		}
+		current, err := client.Load(dir)
+		if err != nil || current.Paused || current.RevokePending {
+			return errors.New("locally paused")
+		}
+		return nil
+	}
+	browserBridge := &browser.Bridge{StateDir: dir, Paused: pausedCheck}
+	if err := browserBridge.Start(ctx); err != nil {
+		fmt.Fprintln(os.Stderr, "companion: browser bridge unavailable; continuing without Chrome bridge")
+		browserBridge = nil
+	}
 	handler := &service.Handler{ProtectedPaths: protectedPaths, ExecuteLifecycle: state.ExecuteLifecycle,
-		Desktop: &desktop.Supervisor{StateDir: dir, Binary: agentDesktopBinary(home), Paused: func() error {
-			if _, err := os.Lstat(filepath.Join(dir, "paused")); !os.IsNotExist(err) {
-				return errors.New("locally paused")
-			}
-			current, err := client.Load(dir)
-			if err != nil || current.Paused || current.RevokePending {
-				return errors.New("locally paused")
-			}
-			return nil
-		}}}
+		Desktop: &desktop.Supervisor{StateDir: dir, Binary: agentDesktopBinary(home), Paused: pausedCheck},
+		Browser: browserBridge,
+	}
 	if axtrust.Supported {
 		go watchAccessibility(ctx, dir, serviceChecker(exe))
 	}

@@ -130,6 +130,9 @@ func writeHelp(w io.Writer, topic string) error {
 	case "desktop":
 		_, err := fmt.Fprint(w, desktopHelpText)
 		return err
+	case "browser":
+		_, err := fmt.Fprint(w, browserHelpText)
+		return err
 	case "version":
 		_, err := fmt.Fprint(w, versionHelpText)
 		return err
@@ -327,4 +330,12 @@ Flags:
   --install-dir PATH   Directory to install binaries into (default ~/.local/bin)
   --state-dir PATH     Private state directory
   --force              Allow reinstalling the same version or downgrading
+`
+const browserHelpText = `Control the local Chrome browser bridge.
+
+Usage:
+  souls-house-companion browser on [--state-dir DIR]
+  souls-house-companion browser off [--state-dir DIR]
+  souls-house-companion browser status [--state-dir DIR] [--json]
+  souls-house-companion browser install-host [--state-dir DIR] [--binary PATH]
 `

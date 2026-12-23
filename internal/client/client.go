@@ -46,6 +46,7 @@ type Request struct {
 	ID            string          `json:"request_id"`
 	DeviceID      string          `json:"device_id"`
 	ResidentID    string          `json:"resident_id"`
+	ResidentName  string          `json:"resident_name,omitempty"`
 	Revision      int             `json:"grant_revision"`
 	Epoch         string          `json:"connection_epoch"`
 	Deadline      time.Time       `json:"deadline"`
@@ -391,7 +392,7 @@ func (c *Client) runOnce(ctx context.Context, state *State, shutdownGrace time.D
 			continue
 		}
 		finishExecute := func() {}
-		if request.Operation == "execute" || request.Operation == "desktop" {
+		if request.Operation == "execute" || request.Operation == "desktop" || request.Operation == "browser" {
 			// Both own subprocesses. Register before spawning, so cancellation cannot miss a worker
 			// that has not yet reached Handle (including input fetches).
 			finishExecute = executions.start()
