@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -72,6 +73,9 @@ func TestBrowserAuthorizationAndErrorCodes(t *testing.T) {
 }
 
 func TestBrowserTimeoutDeliveredThroughClient(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("browser unix socket bridge is Mac/Linux only")
+	}
 	dir := t.TempDir()
 	if _, err := browser.SetEnabled(dir, true, time.Now()); err != nil {
 		t.Fatal(err)
