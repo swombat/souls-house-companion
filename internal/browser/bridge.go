@@ -493,13 +493,9 @@ type batchStepResult struct {
 	OpenDialog           json.RawMessage `json:"open_dialog,omitempty"`
 }
 
-type batchEnvelope struct {
-	OK         bool              `json:"ok"`
+type batchData struct {
 	Steps      []batchStepResult `json:"steps"`
 	FailedStep int               `json:"failed_step,omitempty"`
-	Error      string            `json:"error,omitempty"`
-	Message    string            `json:"message,omitempty"`
-	OpenDialog json.RawMessage   `json:"open_dialog,omitempty"`
 }
 
 // Do authorizes, validates and executes a single or batched browser operation.
@@ -568,12 +564,11 @@ func (b *Bridge) Do(ctx context.Context, opID, residentID, residentName string, 
 			if i == 0 {
 				return nil, "json", ErrDenied
 			}
-			return encodeJSON(batchEnvelope{
-				OK:         false,
-				Steps:      stepResults,
-				FailedStep: stepID,
-				Error:      "stopped",
-				Message:    "Browser control was disabled before step",
+			return encodeJSON(jsonEnvelope{
+				OK:      false,
+				Error:   "stopped",
+				Message: "Browser control was disabled before step",
+				Data:    batchData{Steps: stepResults, FailedStep: stepID},
 			})
 		}
 		if err := opCtx.Err(); err != nil {
@@ -581,12 +576,11 @@ func (b *Bridge) Do(ctx context.Context, opID, residentID, residentName string, 
 			if errors.Is(err, context.DeadlineExceeded) {
 				code = "timeout"
 			}
-			return encodeJSON(batchEnvelope{
-				OK:         false,
-				Steps:      stepResults,
-				FailedStep: stepID,
-				Error:      code,
-				Message:    "Operation deadline or cancellation reached before step",
+			return encodeJSON(jsonEnvelope{
+				OK:      false,
+				Error:   code,
+				Message: "Operation deadline or cancellation reached before step",
+				Data:    batchData{Steps: stepResults, FailedStep: stepID},
 			})
 		}
 
@@ -637,13 +631,12 @@ func (b *Bridge) Do(ctx context.Context, opID, residentID, residentName string, 
 		}
 		stepResults = append(stepResults, sr)
 		if !res.OK {
-			return encodeJSON(batchEnvelope{
+			return encodeJSON(jsonEnvelope{
 				OK:         false,
-				Steps:      stepResults,
-				FailedStep: stepID,
 				Error:      res.Error,
 				Message:    res.Message,
 				OpenDialog: res.OpenDialog,
+				Data:       batchData{Steps: stepResults, FailedStep: stepID},
 			})
 		}
 
@@ -679,7 +672,7 @@ func (b *Bridge) Do(ctx context.Context, opID, residentID, residentName string, 
 		}
 	}
 
-	return encodeJSON(batchEnvelope{OK: true, Steps: stepResults})
+	return encodeJSON(jsonEnvelope{OK: true, Data: batchData{Steps: stepResults}})
 }
 
 func (b *Bridge) execStep(ctx context.Context, opID string, stepID int, resident string, step Step, params map[string]any) extResult {
