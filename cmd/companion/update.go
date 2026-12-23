@@ -532,6 +532,9 @@ func runUpgradeFrom(ctx context.Context, home string, opts upgradeOptions, d upd
 		rCancel()
 	}
 
+	// Refresh unpacked Chrome extension and Native Messaging host manifest.
+	installBrowserHostBestEffort(home, absStateDir, destCompanion)
+
 	if hadInstalled {
 		fmt.Fprintf(d.out, "Upgraded souls-house-companion: %s -> %s (previous binary kept at %s.previous)\n", installedVer, targetVer, destCompanion)
 	} else {

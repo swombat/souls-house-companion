@@ -60,7 +60,7 @@ type tray struct {
 	coord              *coordinator
 	icons              map[mark][]byte
 
-	status, toggle, commandsToggle, commandsConfirm, commandsCancel, updateItem, note, about, quit *systray.MenuItem
+	status, toggle, browserToggle, commandsToggle, commandsConfirm, commandsCancel, updateItem, note, about, quit *systray.MenuItem
 }
 
 func onReady() {
@@ -72,6 +72,7 @@ func onReady() {
 	t.status = systray.AddMenuItem("Companion: …", "")
 	t.status.Disable()
 	t.toggle = systray.AddMenuItem("Pause companion", "Stop the companion now; nothing runs until you resume it")
+	t.browserToggle = systray.AddMenuItem("Let residents use Chrome", "Allow or disallow residents using Chrome through the companion extension")
 	t.commandsToggle = systray.AddMenuItem("Let residents run commands…", "Allow or disallow paired residents running commands on this computer")
 	t.commandsConfirm = systray.AddMenuItem("Confirm: allow full user shell access", "Allows paired residents with house permission to run commands as your user")
 	t.commandsConfirm.Hide()
@@ -104,6 +105,8 @@ func (t *tray) loop() {
 			t.checkUpdate()
 		case <-t.toggle.ClickedCh:
 			t.togglePause()
+		case <-t.browserToggle.ClickedCh:
+			t.toggleBrowser()
 		case <-t.commandsToggle.ClickedCh:
 			t.clickCommandsToggle()
 		case <-t.commandsConfirm.ClickedCh:
@@ -235,6 +238,38 @@ func (t *tray) togglePause() {
 	})
 }
 
+func (t *tray) toggleBrowser() {
+	t.mu.Lock()
+	if !t.snap.canToggleBrowser() || t.inProgress != "" {
+		t.mu.Unlock()
+		return
+	}
+	allow := !t.snap.browserEnabled
+	label, arg := "Stop allowing Chrome", "off"
+	if allow {
+		label, arg = "Allow Chrome", "on"
+	}
+	t.confirmingCommands = false
+	t.inProgress, t.failed = label, ""
+	t.mu.Unlock()
+	t.render()
+	t.coord.change(func() bool {
+		_, err := runCompanion(15*time.Second, "browser", arg)
+		return err == nil
+	}, func(ok bool) {
+		t.mu.Lock()
+		if !t.coord.busy() {
+			t.inProgress = ""
+		}
+		if !ok {
+			t.failed = "Could not " + lowerFirst(label)
+		}
+		t.mu.Unlock()
+		t.render()
+		t.refresh()
+	})
+}
+
 func (t *tray) checkUpdate() {
 	t.mu.Lock()
 	if t.checkingUpdate {
@@ -308,6 +343,16 @@ func (t *tray) render() {
 	default:
 		t.toggle.SetTitle("Pause companion")
 		t.toggle.Enable()
+	}
+	switch {
+	case inProgress != "":
+		t.browserToggle.Disable()
+	case !snap.canToggleBrowser():
+		t.browserToggle.SetTitle(snap.browserToggleTitle())
+		t.browserToggle.Disable()
+	default:
+		t.browserToggle.SetTitle(snap.browserToggleTitle())
+		t.browserToggle.Enable()
 	}
 	switch {
 	case inProgress != "":

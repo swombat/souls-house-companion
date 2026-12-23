@@ -28,6 +28,10 @@ type Resident struct {
 	// in desktop-scope.json and the timed switch, never in the ceiling, so
 	// state.json stays loadable by binaries that predate desktop control.
 	Desktop bool `json:"desktop,omitempty"`
+	// Browser is house-side only. The local half of browser authority lives
+	// in browser-switch.json, never in the ceiling, so state.json stays
+	// loadable by binaries that predate browser control.
+	Browser bool `json:"browser,omitempty"`
 }
 
 type Policy struct {
@@ -123,7 +127,21 @@ func RemoteAllowsDesktop(remote Policy, resident string) bool {
 	return false
 }
 
-// LocalCeilingValid refuses a local ceiling that tries to carry desktop.
+// RemoteAllowsBrowser reads only the house grant. Browser is never implied by
+// read, write, execute or desktop, and never implies them.
+func RemoteAllowsBrowser(remote Policy, resident string) bool {
+	if remote.Validate() != nil || resident == "" {
+		return false
+	}
+	for _, r := range remote.Residents {
+		if r.ID == resident {
+			return r.Browser
+		}
+	}
+	return false
+}
+
+// LocalCeilingValid refuses a local ceiling that tries to carry desktop or browser.
 func LocalCeilingValid(p Policy) error {
 	if err := p.Validate(); err != nil {
 		return err
@@ -131,6 +149,9 @@ func LocalCeilingValid(p Policy) error {
 	for _, r := range p.Residents {
 		if r.Desktop {
 			return errors.New("desktop authority is local scope + switch, not the ceiling")
+		}
+		if r.Browser {
+			return errors.New("browser authority is local switch, not the ceiling")
 		}
 	}
 	return nil

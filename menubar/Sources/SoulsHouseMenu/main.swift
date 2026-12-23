@@ -113,6 +113,11 @@ final class Menu: NSObject, NSMenuDelegate {
                                                run: { runCLI($0, $1, timeout: 20) }) {
                 notes.append(failed)
             }
+            if case .failed = outcome {
+                // Do not register native host if companion install failed.
+            } else {
+                _ = runCLI(companion, ["browser", "install-host"], timeout: 15)
+            }
             DispatchQueue.main.async { self.installNote = notes.isEmpty ? nil : notes.joined(separator: " · ") }
             if case .failed = outcome { return false }
             return true
@@ -207,6 +212,16 @@ final class Menu: NSObject, NSMenuDelegate {
             menu.addItem(disabled("Accessibility: not known"))
             menu.addItem(action("Open Accessibility settings…", #selector(openAccessibility)))
         }
+        menu.addItem(.separator())
+        let browserItem = NSMenuItem(
+            title: "Let residents use Chrome",
+            action: (snapshot.companionReachable && inProgress == nil) ? #selector(toggleBrowser) : nil,
+            keyEquivalent: ""
+        )
+        browserItem.target = self
+        browserItem.state = snapshot.browserEnabled == true ? .on : .off
+        browserItem.isEnabled = snapshot.companionReachable && inProgress == nil
+        menu.addItem(browserItem)
         menu.addItem(.separator())
         // Run commands: the Mac's own half of the permission. The house's
         // Run commands switch is per resident; this is the local opt-in that
@@ -309,6 +324,10 @@ final class Menu: NSObject, NSMenuDelegate {
         change(resume ? "Resume companion" : "Pause companion", [resume ? "resume" : "pause"])
     }
     @objc func requestAccessibility() { change("Ask for Accessibility", ["accessibility", "--request"]) }
+    @objc func toggleBrowser() {
+        let allow = snapshot.browserEnabled != true
+        change(allow ? "Allow Chrome" : "Stop allowing Chrome", ["browser", allow ? "on" : "off"])
+    }
 
     @objc func toggleRunCommands() {
         guard hold == nil else { return }

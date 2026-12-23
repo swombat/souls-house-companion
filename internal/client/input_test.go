@@ -120,7 +120,7 @@ func TestMutatingOperationsGetNoSkewAllowance(t *testing.T) {
 		operation string
 		maximum   time.Duration
 	}{{"write", 31 * time.Second}, {"mkdir", 31 * time.Second}, {"rename", 31 * time.Second}, {"move", 31 * time.Second},
-		{"copy", 31 * time.Second}, {"trash", 31 * time.Second}, {"desktop", 121 * time.Second}, {"execute", 301 * time.Second}} {
+		{"copy", 31 * time.Second}, {"trash", 31 * time.Second}, {"desktop", 121 * time.Second}, {"browser", 121 * time.Second}, {"execute", 301 * time.Second}} {
 		if _, ok := localDeadline(Request{Operation: tc.operation, Deadline: now.Add(tc.maximum)}, now); !ok {
 			t.Fatalf("%s: deadline at its maximum refused", tc.operation)
 		}

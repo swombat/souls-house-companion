@@ -182,6 +182,17 @@ func TestRenderMark(t *testing.T) {
 	}
 }
 
+func TestParseStatusBrowserToggle(t *testing.T) {
+	off := parseStatus([]byte(`{"paused":false,"enrolled":true,"browser_enabled":false,"ceiling":{"residents":[]}}`), nil, true)
+	if !off.canToggleBrowser() || off.browserEnabled || off.browserToggleTitle() != "Let residents use Chrome" {
+		t.Fatalf("unexpected off snapshot: %+v", off)
+	}
+	on := parseStatus([]byte(`{"paused":false,"enrolled":true,"browser_enabled":true,"ceiling":{"residents":[]}}`), nil, true)
+	if !on.canToggleBrowser() || !on.browserEnabled || on.browserToggleTitle() != "Stop allowing Chrome" {
+		t.Fatalf("unexpected on snapshot: %+v", on)
+	}
+}
+
 func TestUnitContent(t *testing.T) {
 	got, err := unitContent("/home/u/.local/bin/souls-house-tray")
 	if err != nil {

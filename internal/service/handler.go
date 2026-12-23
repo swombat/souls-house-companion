@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/swombat/souls-house-companion/internal/browser"
 	"github.com/swombat/souls-house-companion/internal/client"
 	"github.com/swombat/souls-house-companion/internal/desktop"
 	"github.com/swombat/souls-house-companion/internal/linuxfs"
@@ -44,6 +45,11 @@ func (h *Handler) AuthorizeInput(request client.Request, ceiling policy.Policy) 
 			h.Desktop.ReadyFor(request.ResidentID) == "" {
 			return nil
 		}
+	case "browser":
+		if h.Browser != nil && policy.RemoteAllowsBrowser(request.Policy, request.ResidentID) &&
+			h.Browser.Ready() == nil {
+			return nil
+		}
 	}
 	return ErrDenied
 }
@@ -52,7 +58,9 @@ type Handler struct {
 	ProtectedPaths   []string
 	ExecuteLifecycle string
 	// Desktop is nil when the service runs without desktop control.
-	Desktop      *desktop.Supervisor
+	Desktop *desktop.Supervisor
+	// Browser is nil when the service runs without Chrome browser control.
+	Browser      *browser.Bridge
 	mu           sync.Mutex
 	cursors      map[string]*scan
 	cursorCounts map[string]int
@@ -96,6 +104,15 @@ func (h *Handler) handle(ctx context.Context, request client.Request, ceiling po
 		}
 		data, err := result.Encode()
 		return data, "json", err
+	}
+	if request.Operation == "browser" {
+		if h.Browser == nil || !policy.RemoteAllowsBrowser(request.Policy, request.ResidentID) || h.Browser.Ready() != nil {
+			return nil, "json", ErrDenied
+		}
+		if !request.InputRequired || request.Input == nil {
+			return nil, "json", browser.ErrInvalid
+		}
+		return h.Browser.Do(ctx, request.ID, request.ResidentID, request.ResidentName, request.Policy, request.Input)
 	}
 	var args arguments
 	if err := json.Unmarshal(request.Arguments, &args); err != nil {

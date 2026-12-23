@@ -37,7 +37,7 @@ func localDeadline(r Request, now time.Time) (deadline time.Time, ok bool) {
 	switch r.Operation {
 	case "execute":
 		maximum = 301 * time.Second
-	case "desktop":
+	case "desktop", "browser":
 		maximum = 121 * time.Second
 	}
 	ceiling := maximum
@@ -53,7 +53,7 @@ func localDeadline(r Request, now time.Time) (deadline time.Time, ok bool) {
 
 // Input downloads are consumed once. An ambiguous failure is never retried.
 func (c *Client) input(ctx context.Context, state State, r Request) ([]byte, error) {
-	if validateURL(state.URL) != nil || (r.Operation != "write" && r.Operation != "execute" && r.Operation != "desktop") {
+	if validateURL(state.URL) != nil || (r.Operation != "write" && r.Operation != "execute" && r.Operation != "desktop" && r.Operation != "browser") {
 		return nil, ErrAuthority
 	}
 	var args struct {

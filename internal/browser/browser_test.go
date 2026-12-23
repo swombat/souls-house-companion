@@ -1,0 +1,374 @@
+package browser
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/swombat/souls-house-companion/internal/policy"
+)
+
+func grantBrowser(resident string) policy.Policy {
+	return policy.Policy{Residents: []policy.Resident{{ID: resident, Browser: true}}}
+}
+
+func TestSwitchFailClosedAndAtomic(t *testing.T) {
+	dir := t.TempDir()
+	if IsEnabled(dir) {
+		t.Fatal("missing switch read as enabled")
+	}
+	if err := os.WriteFile(filepath.Join(dir, SwitchFile), []byte("{bad"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if IsEnabled(dir) {
+		t.Fatal("malformed switch read as enabled")
+	}
+	sw, err := SetEnabled(dir, true, time.Now())
+	if err != nil || !sw.Enabled || !IsEnabled(dir) {
+		t.Fatalf("SetEnabled(true) failed: %v %+v", err, sw)
+	}
+	if _, err := SetEnabled(dir, false, time.Now()); err != nil || IsEnabled(dir) {
+		t.Fatalf("SetEnabled(false) failed: %v", err)
+	}
+}
+
+func TestFramingRoundTripAndLimits(t *testing.T) {
+	var buf bytes.Buffer
+	payload := []byte(`{"type":"hello"}`)
+	if err := WriteFrame(&buf, payload, MaxToExtensionBytes); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadFrame(&buf, MaxToExtensionBytes)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("round-trip mismatch: %q %v", got, err)
+	}
+	if err := WriteFrame(&buf, make([]byte, 16), 8); !errors.Is(err, ErrFrameTooLarge) {
+		t.Fatalf("expected ErrFrameTooLarge, got %v", err)
+	}
+}
+
+func TestInstallNativeHostAndUnpack(t *testing.T) {
+	home := t.TempDir()
+	stateDir := filepath.Join(home, ".local", "share", "souls-house-companion")
+	binPath := filepath.Join(home, ".local", "bin", "souls-house-companion")
+	extDir, manifests, err := InstallNativeHost(home, stateDir, binPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(extDir, "manifest.json")); err != nil {
+		t.Fatalf("unpacked manifest missing: %v", err)
+	}
+	if ExpectedExtensionVersion() == "" {
+		t.Fatal("ExpectedExtensionVersion empty")
+	}
+	for _, mpath := range manifests {
+		raw, err := os.ReadFile(mpath)
+		if err != nil {
+			t.Fatalf("read manifest %s: %v", mpath, err)
+		}
+		var m NativeHostManifest
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		if m.Name != HostName || m.Path != binPath || m.Type != "stdio" || len(m.AllowedOrigins) != 1 || m.AllowedOrigins[0] != AllowedOrigin {
+			t.Fatalf("unexpected manifest: %+v", m)
+		}
+	}
+}
+
+func TestGrammarValidation(t *testing.T) {
+	valid := []string{
+		`{"command":"tabs"}`,
+		`{"command":"open","url":"https://example.com"}`,
+		`{"command":"click","tab_id":7,"ref":"e1","button":"right","count":2}`,
+		`{"command":"scroll","tab_id":7,"delta_x":0,"delta_y":240}`,
+		`{"command":"press","tab_id":7,"key":"Meta+a"}`,
+		`{"command":"batch","steps":[{"command":"open","url":"https://example.com"},{"command":"read_page","mode":"interactive"},{"command":"close"}]}`,
+	}
+	for _, raw := range valid {
+		if _, err := ParseRequest([]byte(raw)); err != nil {
+			t.Fatalf("valid payload rejected (%s): %v", raw, err)
+		}
+	}
+	invalid := []string{
+		`{"command":"unknown"}`,
+		`{"command":"read_page"}`, // missing tab_id outside batch
+		`{"command":"open","url":"javascript:alert(1)"}`,
+		`{"command":"click","tab_id":1,"ref":"e1","x":10,"y":20}`,
+		`{"command":"click","tab_id":1,"ref":"e1","count":4}`,
+		`{"command":"batch","steps":[{"command":"read_page"}]}`, // missing tab_id on step 1
+		`{"command":"batch","steps":[{"command":"open","url":"https://example.com"},{"command":"close"},{"command":"read_page"}]}`, // closed tab
+		`{"command":"tabs","bogus":1}`,
+	}
+	for _, raw := range invalid {
+		if _, err := ParseRequest([]byte(raw)); err == nil {
+			t.Fatalf("invalid payload accepted: %s", raw)
+		}
+	}
+}
+
+// fakeExt connects over a Unix socket or RunNativeHost pipes and speaks the extension wire protocol.
+type fakeExt struct {
+	conn net.Conn
+	t    *testing.T
+}
+
+func dialFakeExt(t *testing.T, stateDir, profileID, extVersion string) (*fakeExt, map[string]any) {
+	t.Helper()
+	conn, err := net.Dial("unix", filepath.Join(stateDir, SocketFile))
+	if err != nil {
+		t.Fatalf("dial chrome.sock: %v", err)
+	}
+	hello, _ := json.Marshal(map[string]any{
+		"type":              "hello",
+		"protocol_version":  1,
+		"extension_version": extVersion,
+		"profile_id":        profileID,
+	})
+	if err := WriteFrame(conn, hello, MaxFromExtensionBytes); err != nil {
+		t.Fatalf("write hello: %v", err)
+	}
+	frame, err := ReadFrame(conn, MaxToExtensionBytes)
+	if err != nil {
+		t.Fatalf("read welcome: %v", err)
+	}
+	var welcome map[string]any
+	if err := json.Unmarshal(frame, &welcome); err != nil {
+		t.Fatalf("decode welcome: %v", err)
+	}
+	return &fakeExt{conn: conn, t: t}, welcome
+}
+
+func (f *fakeExt) readMsg() map[string]any {
+	f.t.Helper()
+	_ = f.conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	raw, err := ReadFrame(f.conn, MaxToExtensionBytes)
+	if err != nil {
+		f.t.Fatalf("readMsg: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		f.t.Fatalf("unmarshal msg: %v", err)
+	}
+	return m
+}
+
+func (f *fakeExt) sendMsg(v any) {
+	f.t.Helper()
+	raw, _ := json.Marshal(v)
+	if err := WriteFrame(f.conn, raw, MaxFromExtensionBytes); err != nil {
+		f.t.Fatalf("sendMsg: %v", err)
+	}
+}
+
+func TestBridgeEndToEndMultiProfileBatchScreenshotAndCancel(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := SetEnabled(dir, true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	b := &Bridge{StateDir: dir, ExpectedVersion: "0.1.0"}
+	if err := b.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Check socket mode is 0600.
+	info, err := os.Stat(filepath.Join(dir, SocketFile))
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("chrome.sock perm = %v, err = %v", info.Mode().Perm(), err)
+	}
+
+	// Profile A connects first -> default_profile: true.
+	extA, wA := dialFakeExt(t, dir, "p_alpha", "0.1.0")
+	defer extA.conn.Close()
+	if wA["type"] != "welcome" || wA["default_profile"] != true || wA["browser_enabled"] != true {
+		t.Fatalf("unexpected welcome A: %+v", wA)
+	}
+
+	// Profile B connects second -> default_profile: false (does not hijack).
+	extB, wB := dialFakeExt(t, dir, "p_beta", "0.1.0")
+	defer extB.conn.Close()
+	if wB["default_profile"] != false {
+		t.Fatalf("second profile hijacked default: %+v", wB)
+	}
+
+	// QueryStatus reports both profiles.
+	st := QueryStatus(dir)
+	if !st.Running || st.DefaultProfile != "p_alpha" || len(st.ConnectedProfiles) != 2 {
+		t.Fatalf("unexpected status: %+v", st)
+	}
+
+	// Multi-profile tabs aggregates both profiles.
+	go func() {
+		mA := extA.readMsg()
+		extA.sendMsg(map[string]any{
+			"type": "result", "op_id": mA["op_id"], "step_id": mA["step_id"], "ok": true,
+			"data": map[string]any{"tabs": []map[string]any{{"tab_id": 10, "title": "A"}}},
+		})
+		mB := extB.readMsg()
+		extB.sendMsg(map[string]any{
+			"type": "result", "op_id": mB["op_id"], "step_id": mB["step_id"], "ok": true,
+			"data": map[string]any{"tabs": []map[string]any{{"tab_id": 20, "title": "B"}}},
+		})
+	}()
+	out, format, err := b.Do(ctx, "op_tabs", "mira", "Mira", grantBrowser("mira"), []byte(`{"command":"tabs"}`))
+	if err != nil || format != "json" {
+		t.Fatalf("tabs failed: %v %s %s", err, format, out)
+	}
+	var tabsResp struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Profiles []ProfileInfo    `json:"profiles"`
+			Tabs     []map[string]any `json:"tabs"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(out, &tabsResp); err != nil || !tabsResp.OK || len(tabsResp.Data.Profiles) != 2 || len(tabsResp.Data.Tabs) != 2 {
+		t.Fatalf("unexpected tabs response: %s", out)
+	}
+
+	// Batch: open -> read_page (omitting tab_id) inherits tab_id=42 and profile_id=p_alpha.
+	go func() {
+		m1 := extA.readMsg()
+		if m1["verb"] != "open" || m1["resident"] != "Mira" {
+			t.Errorf("unexpected step 1: %+v", m1)
+		}
+		extA.sendMsg(map[string]any{
+			"type": "result", "op_id": m1["op_id"], "step_id": m1["step_id"], "ok": true,
+			"data": map[string]any{"profile_id": "p_alpha", "tab_id": 42, "url": "https://example.com"},
+		})
+		m2 := extA.readMsg()
+		params := m2["params"].(map[string]any)
+		if m2["verb"] != "read_page" || params["tab_id"] != float64(42) || params["profile_id"] != "p_alpha" {
+			t.Errorf("step 2 did not inherit tab_id/profile_id: %+v", m2)
+		}
+		extA.sendMsg(map[string]any{
+			"type": "result", "op_id": m2["op_id"], "step_id": m2["step_id"], "ok": true,
+			"data": map[string]any{"title": "Example"},
+		})
+	}()
+	batchIn := []byte(`{"command":"batch","steps":[{"command":"open","url":"https://example.com"},{"command":"read_page"}]}`)
+	out, format, err = b.Do(ctx, "op_batch", "mira", "Mira", grantBrowser("mira"), batchIn)
+	if err != nil || format != "json" {
+		t.Fatalf("batch failed: %v %s %s", err, format, out)
+	}
+
+	// Single screenshot returns raw binary bytes.
+	pngBytes := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}
+	go func() {
+		m := extA.readMsg()
+		extA.sendMsg(map[string]any{
+			"type": "result", "op_id": m["op_id"], "step_id": m["step_id"], "ok": true,
+			"binary_base64": base64.StdEncoding.EncodeToString(pngBytes),
+			"mime":          "image/png", "width": 800, "height": 600,
+		})
+	}()
+	out, format, err = b.Do(ctx, "op_shot", "mira", "Mira", grantBrowser("mira"), []byte(`{"command":"screenshot","tab_id":42}`))
+	if err != nil || format != "binary" || !bytes.Equal(out, pngBytes) {
+		t.Fatalf("screenshot failed: err=%v format=%s len=%d", err, format, len(out))
+	}
+
+	// Page refusal (js_dialog_open) comes back as JSON with err == nil.
+	go func() {
+		m := extA.readMsg()
+		extA.sendMsg(map[string]any{
+			"type": "result", "op_id": m["op_id"], "step_id": m["step_id"], "ok": false,
+			"error": "js_dialog_open", "message": "Confirm dialog blocks tab",
+			"open_dialog": map[string]any{"dialog_type": "confirm", "message": "Leave?"},
+		})
+	}()
+	out, format, err = b.Do(ctx, "op_dlg", "mira", "Mira", grantBrowser("mira"), []byte(`{"command":"click","tab_id":42,"ref":"e1"}`))
+	if err != nil || format != "json" || !bytes.Contains(out, []byte("js_dialog_open")) || !bytes.Contains(out, []byte("open_dialog")) {
+		t.Fatalf("js_dialog_open failed: err=%v format=%s out=%s", err, format, out)
+	}
+
+	// Popup set_switch(false) aborts an in-flight op and broadcasts switch_state to both profiles.
+	opDone := make(chan []byte, 1)
+	go func() {
+		res, _, _ := b.Do(ctx, "op_hang", "mira", "Mira", grantBrowser("mira"), []byte(`{"command":"eval","tab_id":42,"expression":"1+1"}`))
+		opDone <- res
+	}()
+	_ = extA.readMsg() // receive call for op_hang
+	extB.sendMsg(map[string]any{"type": "set_switch", "enabled": false})
+	// extA should receive both cancel and switch_state (in either order).
+	gotCancel, gotSwitchOff := false, false
+	for i := 0; i < 2; i++ {
+		m := extA.readMsg()
+		if m["type"] == "cancel" && m["op_id"] == "op_hang" {
+			gotCancel = true
+		}
+		if m["type"] == "switch_state" && m["browser_enabled"] == false {
+			gotSwitchOff = true
+		}
+	}
+	if !gotCancel || !gotSwitchOff {
+		t.Fatalf("expected cancel=%v and switch_state(false)=%v", gotCancel, gotSwitchOff)
+	}
+	if IsEnabled(dir) {
+		t.Fatal("browser-switch.json still enabled after set_switch(false)")
+	}
+	resHang := <-opDone
+	if !bytes.Contains(resHang, []byte(`"outcome_unknown"`)) {
+		t.Fatalf("expected outcome_unknown error for mid-flight mutating eval, got %s", resHang)
+	}
+
+	// Re-enable and verify mutating disconnect -> outcome_unknown.
+	if _, err := SetEnabled(dir, true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	NotifySwitchChange(dir)
+	_ = extA.readMsg() // switch_state(true)
+	go func() {
+		_ = extA.readMsg()
+		_ = extA.conn.Close() // drop mid-click
+	}()
+	out, format, err = b.Do(ctx, "op_drop", "mira", "Mira", grantBrowser("mira"), []byte(`{"command":"click","tab_id":42,"ref":"e1"}`))
+	if err != nil || format != "json" || !bytes.Contains(out, []byte("outcome_unknown")) {
+		t.Fatalf("expected outcome_unknown, got err=%v format=%s out=%s", err, format, out)
+	}
+}
+
+func TestNativeHostRelay(t *testing.T) {
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	b := &Bridge{StateDir: dir, ExpectedVersion: "0.1.0"}
+	if err := b.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	hostErr := make(chan error, 1)
+	go func() {
+		hostErr <- RunNativeHost(ctx, AllowedOrigin, dir, inR, outW)
+	}()
+
+	hello, _ := json.Marshal(map[string]any{
+		"type": "hello", "protocol_version": 1, "extension_version": "0.1.0", "profile_id": "p_relay",
+	})
+	if err := WriteFrame(inW, hello, MaxFromExtensionBytes); err != nil {
+		t.Fatal(err)
+	}
+	welcomeRaw, err := ReadFrame(outR, MaxToExtensionBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(welcomeRaw, []byte(`"welcome"`)) {
+		t.Fatalf("expected welcome via native host, got %s", welcomeRaw)
+	}
+	_ = inW.Close()
+	if err := <-hostErr; err != nil {
+		t.Fatalf("native host returned error on clean EOF: %v", err)
+	}
+}

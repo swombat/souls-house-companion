@@ -24,6 +24,7 @@ type snapshot struct {
 	active          bool
 	hasResidents    bool
 	commandsAllowed bool
+	browserEnabled  bool
 }
 
 func (s snapshot) mark() mark {
@@ -63,6 +64,17 @@ func (s snapshot) commandsToggleTitle() string {
 	return "Let residents run commands…"
 }
 
+func (s snapshot) canToggleBrowser() bool {
+	return s.reachable
+}
+
+func (s snapshot) browserToggleTitle() string {
+	if s.canToggleBrowser() && s.browserEnabled {
+		return "Stop allowing Chrome"
+	}
+	return "Let residents use Chrome"
+}
+
 func (s snapshot) label() string {
 	switch {
 	case s.mark() == markRunning:
@@ -88,9 +100,10 @@ func parseStatus(out []byte, err error, active bool) snapshot {
 		return snapshot{}
 	}
 	var st struct {
-		Paused   *bool `json:"paused"`
-		Enrolled *bool `json:"enrolled"`
-		Ceiling  struct {
+		Paused         *bool `json:"paused"`
+		Enrolled       *bool `json:"enrolled"`
+		BrowserEnabled bool  `json:"browser_enabled"`
+		Ceiling        struct {
 			Residents []struct {
 				Execute bool `json:"execute"`
 			} `json:"residents"`
@@ -112,6 +125,7 @@ func parseStatus(out []byte, err error, active bool) snapshot {
 		active:          active,
 		hasResidents:    len(st.Ceiling.Residents) > 0,
 		commandsAllowed: commandsAllowed,
+		browserEnabled:  st.BrowserEnabled,
 	}
 }
 
