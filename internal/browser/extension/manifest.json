@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "souls.house Companion",
+  "version": "0.1.0",
+  "minimum_chrome_version": "120",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoqs7JHhjWtG8WNCG9nHCGZL46m169x3UoEQgO2lEHrQJJLS0G3kR1kT1O2rkexxI74poSiSQJ+IeET/anEffUeRK9/ndtkvZYnHa81SewK7GszF8qxbOyzpiOqveaV7/aeLzeK/pRXdnH/T7TdEXxMm6G08Z8dXLlqJ1Pjlfhe8YWk5UhJ22gwnFrsgAdnsCMDwZ1Q+N5FTnPsKu3Dbo0i3XF6XMk3+W7Bn2PHmdpp87f4718DrQkyyk5mpUW9QeVw5V4voOcrgRnqZtO2XX/uVwMSuQwIPMDV7TYmCG5Me22A9ccpZCA7evYKlr/Ngsw8sV9IWPwMRBMkHCkp3OuQIDAQAB",
+  "incognito": "not_allowed",
+  "permissions": ["nativeMessaging", "tabs", "tabGroups", "debugger", "scripting", "storage", "alarms"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "background": {"service_worker": "worker.js", "type": "module"},
+  "action": {"default_popup": "popup.html"}
+}
