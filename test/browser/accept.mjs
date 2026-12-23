@@ -130,12 +130,45 @@ function typing(front) {
   };
 }
 
+async function unobservedInput(success, url) {
+  const { tab_id } = (await success('open', { url })).data;
+  for (const wait of [0, 600, 2600]) { // 2600 ms: past the extension's idle detach.
+    await success('navigate', { tab_id, url });
+    const input = async () => (await success('read_page', { tab_id })).data.elements[0];
+    await success('click', { tab_id, ref: (await input()).ref });
+    for (const key of 'abcd') {
+      await sleep(wait);
+      await success('press', { tab_id, key });
+    }
+    assert.equal((await input()).value, 'abcd');
+  }
+  // With no target, scroll lands on the middle of the view.
+  await success('eval', { tab_id, expression: "document.body.style.height = '5000px'" });
+  await success('scroll', { tab_id, delta_y: 300 });
+  await until('page scrolled', async () =>
+    (await success('eval', { tab_id, expression: 'scrollY' })).data.value === 300);
+  const { width, height } = await success('screenshot', { tab_id });
+  assert(width > 100 && height > 100, `background screenshot is ${width}x${height}`);
+  await success('close', { tab_id });
+}
+
 async function scenario(cdp, wire, origin) {
   const frontURL = origin + '/foreground';
   const backURL = origin + '/background';
   const tabs = async () => (await cdp('Target.getTargets')).targetInfos
     .filter((target) => target.type === 'page');
   const initial = await until('initial Chrome tab', async () => (await tabs())[0]);
+  async function success(verb, params) {
+    const result = await wire.call(verb, params);
+    assert.equal(result.ok, true, `${verb} failed: ${JSON.stringify(result.error)}`);
+    return result;
+  }
+
+  await until('extension hello/welcome over Chrome Native Messaging', () => wire.isReady(), 15_000);
+  // Before this harness attaches to any tab: its own sessions keep Chrome
+  // painting, which hid input stalling on an unobserved background tab.
+  await unobservedInput(success, backURL);
+
   const front = await attach(cdp, initial.targetId);
   await front.command('Page.bringToFront');
   const { errorText } = await front.command('Page.navigate', { url: frontURL });
@@ -149,13 +182,6 @@ async function scenario(cdp, wire, origin) {
   await until('foreground focused and visible', () => front.eval(
     "document.visibilityState === 'visible' && document.hasFocus() && document.activeElement.id === 'foreground-field'"));
   await front.eval('record.length = 0');
-  await until('extension hello/welcome over Chrome Native Messaging', () => wire.isReady(), 15_000);
-
-  async function success(verb, params) {
-    const result = await wire.call(verb, params);
-    assert.equal(result.ok, true, `${verb} failed: ${JSON.stringify(result.error)}`);
-    return result;
-  }
 
   const typer = typing(front);
   let expected;
