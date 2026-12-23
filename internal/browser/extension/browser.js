@@ -64,10 +64,12 @@ async function debug(tab, verb, check, mutating, work) {
       }
       if (["click","type","press","scroll"].includes(verb)) {
         await send("Emulation.setFocusEmulationEnabled",{enabled:!tab.active});
-        // Request a composited frame without activating the background tab.
-        if (!tab.active) await send("Page.captureScreenshot",{
-          clip:{x:0,y:0,width:1,height:1,scale:1},captureBeyondViewport:true
-        });
+        // Chrome holds input to a background tab until it paints. A tiny screencast
+        // keeps it painting, without activating it, until the debugger detaches.
+        if (!tab.active && !state.painting) {
+          await send("Page.startScreencast",{format:"jpeg",quality:1,maxWidth:64,maxHeight:64});
+          state.painting = true;
+        }
       }
       check();
       return work(send,state);
