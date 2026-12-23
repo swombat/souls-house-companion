@@ -10,6 +10,9 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -370,5 +373,179 @@ func TestNativeHostRelay(t *testing.T) {
 	_ = inW.Close()
 	if err := <-hostErr; err != nil {
 		t.Fatalf("native host returned error on clean EOF: %v", err)
+	}
+}
+
+func TestBridgeQueuesConcurrentCallsPerProfile(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := SetEnabled(dir, true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	b := &Bridge{StateDir: dir, ExpectedVersion: "0.1.0"}
+	if err := b.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	ext, _ := dialFakeExt(t, dir, "p_shared", "0.1.0")
+	defer ext.conn.Close()
+
+	var inFlight atomic.Int32
+	var sawOverlap atomic.Bool
+	go func() {
+		for i := 0; i < 2; i++ {
+			m := ext.readMsg()
+			if inFlight.Add(1) > 1 {
+				sawOverlap.Store(true)
+			}
+			time.Sleep(80 * time.Millisecond)
+			inFlight.Add(-1)
+			ext.sendMsg(map[string]any{
+				"type":    "result",
+				"op_id":   m["op_id"],
+				"step_id": m["step_id"],
+				"ok":      true,
+				"data":    map[string]any{"resident": m["resident"]},
+			})
+		}
+	}()
+
+	pol := policy.Policy{Residents: []policy.Resident{
+		{ID: "mira", Browser: true},
+		{ID: "reed", Browser: true},
+	}}
+	var wg sync.WaitGroup
+	results := make([][]byte, 2)
+	errs := make([]error, 2)
+	for i, res := range []struct{ id, name string }{{"mira", "Mira"}, {"reed", "Reed"}} {
+		wg.Add(1)
+		go func(idx int, id, name string) {
+			defer wg.Done()
+			out, _, err := b.Do(ctx, "op_q_"+id, id, name, pol, []byte(`{"command":"tabs","profile_id":"p_shared"}`))
+			results[idx] = out
+			errs[idx] = err
+		}(i, res.id, res.name)
+	}
+	wg.Wait()
+	if sawOverlap.Load() {
+		t.Fatal("extension saw overlapping calls on the same profile")
+	}
+	for i := range results {
+		if errs[i] != nil || !bytes.Contains(results[i], []byte(`"ok":true`)) {
+			t.Fatalf("call %d failed: err=%v out=%s", i, errs[i], results[i])
+		}
+	}
+}
+
+func TestBatchUpfrontCloseScopeAndAlignedLimits(t *testing.T) {
+	// Explicit close of the carried-over tab clears scope upfront.
+	if _, err := ParseRequest([]byte(`{"command":"batch","steps":[{"command":"click","tab_id":5,"ref":"e1"},{"command":"close","tab_id":5},{"command":"read_page"}]}`)); err == nil {
+		t.Fatal("expected ErrInvalid when read_page follows close of the same tab_id")
+	}
+	// Explicit close alone does not put that closed tab in scope.
+	if _, err := ParseRequest([]byte(`{"command":"batch","steps":[{"command":"close","tab_id":5},{"command":"read_page"}]}`)); err == nil {
+		t.Fatal("expected ErrInvalid when read_page follows standalone close")
+	}
+	// Closing a different tab keeps the carried-over tab in scope.
+	if _, err := ParseRequest([]byte(`{"command":"batch","steps":[{"command":"click","tab_id":5,"ref":"e1"},{"command":"close","tab_id":6},{"command":"read_page"}]}`)); err != nil {
+		t.Fatalf("expected valid batch when closing a different tab_id, got %v", err)
+	}
+	// Aligned extension limits: console/network <= 200, no about:blank.
+	if _, err := ParseRequest([]byte(`{"command":"console","tab_id":1,"limit":200}`)); err != nil {
+		t.Fatalf("expected limit 200 valid, got %v", err)
+	}
+	if _, err := ParseRequest([]byte(`{"command":"console","tab_id":1,"limit":201}`)); err == nil {
+		t.Fatal("expected limit 201 rejected")
+	}
+	if _, err := ParseRequest([]byte(`{"command":"open","url":"about:blank"}`)); err == nil {
+		t.Fatal("expected about:blank rejected")
+	}
+}
+
+func TestBatchTwoProfileCarryOver(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := SetEnabled(dir, true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	b := &Bridge{StateDir: dir, ExpectedVersion: "0.1.0"}
+	if err := b.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ext1, _ := dialFakeExt(t, dir, "p_one", "0.1.0")
+	defer ext1.conn.Close()
+	ext2, _ := dialFakeExt(t, dir, "p_two", "0.1.0")
+	defer ext2.conn.Close()
+
+	// Step 1: open on p_two. Step 2: click tab 7 on default (p_one). Step 3: read_page {} MUST go to p_one!
+	go func() {
+		m1 := ext2.readMsg()
+		if m1["verb"] != "open" {
+			t.Errorf("ext2 expected open, got %v", m1["verb"])
+		}
+		ext2.sendMsg(map[string]any{"type": "result", "op_id": m1["op_id"], "step_id": m1["step_id"], "ok": true, "data": map[string]any{"profile_id": "p_two", "tab_id": 99}})
+
+		m2 := ext1.readMsg()
+		if m2["verb"] != "click" {
+			t.Errorf("ext1 expected click, got %v", m2["verb"])
+		}
+		ext1.sendMsg(map[string]any{"type": "result", "op_id": m2["op_id"], "step_id": m2["step_id"], "ok": true, "data": map[string]any{"ok": true}})
+
+		m3 := ext1.readMsg()
+		if m3["verb"] != "read_page" {
+			t.Errorf("ext1 expected read_page on default profile, got %v", m3["verb"])
+		}
+		ext1.sendMsg(map[string]any{"type": "result", "op_id": m3["op_id"], "step_id": m3["step_id"], "ok": true, "data": map[string]any{"title": "DefaultTab7"}})
+	}()
+
+	batch := `{"command":"batch","steps":[{"command":"open","url":"https://example.com","profile_id":"p_two"},{"command":"click","tab_id":7,"ref":"e1"},{"command":"read_page"}]}`
+	out, _, err := b.Do(ctx, "op_2p", "mira", "Mira", grantBrowser("mira"), []byte(batch))
+	if err != nil || !bytes.Contains(out, []byte(`"DefaultTab7"`)) {
+		t.Fatalf("expected DefaultTab7 from p_one, got err=%v out=%s", err, out)
+	}
+}
+
+func TestStaleExtensionAndResultTooLargeAndSwitchBroadcastOnConnect(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := SetEnabled(dir, true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	b := &Bridge{StateDir: dir, ExpectedVersion: "0.2.0"}
+	if err := b.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stale, _ := dialFakeExt(t, dir, "p_stale", "0.1.0")
+	defer stale.conn.Close()
+
+	out, _, err := b.Do(ctx, "op_stale", "mira", "Mira", grantBrowser("mira"), []byte(`{"command":"tabs","profile_id":"p_stale"}`))
+	if err != nil || !bytes.Contains(out, []byte(`"extension_reload_required"`)) {
+		t.Fatalf("expected extension_reload_required, got err=%v out=%s", err, out)
+	}
+
+	// Test switch-off on disk just before a second profile connects still broadcasts to first profile.
+	if _, err := SetEnabled(dir, false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	second, _ := dialFakeExt(t, dir, "p_fresh", "0.2.0")
+	defer second.conn.Close()
+	// stale should receive switch_state(false) via syncSwitchFromDisk triggered by second connecting.
+	msg := stale.readMsg()
+	if msg["type"] != "switch_state" || msg["browser_enabled"] != false {
+		t.Fatalf("expected switch_state(false) broadcast to first profile, got %#v", msg)
+	}
+
+	// Test encodeBatchJSON size guard strips step data while keeping step list.
+	huge := json.RawMessage(`"` + strings.Repeat("x", maxJSONResultBytes+1024) + `"`)
+	steps := []batchStepResult{{Step: 1, Command: "read_page", OK: true, Data: huge}}
+	encoded, format, encErr := encodeBatchJSON(jsonEnvelope{OK: true, Data: batchData{Steps: steps}}, steps, 0)
+	if encErr != nil || format != "json" || len(encoded) > maxJSONResultBytes || !bytes.Contains(encoded, []byte(`"result_too_large"`)) || !bytes.Contains(encoded, []byte(`"read_page"`)) {
+		t.Fatalf("expected result_too_large with step list kept, got err=%v len=%d out=%s", encErr, len(encoded), encoded)
 	}
 }

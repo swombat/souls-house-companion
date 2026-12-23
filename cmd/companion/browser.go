@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -39,6 +40,11 @@ func browserCommand(home string, args []string) error {
 			return err
 		}
 		browser.NotifySwitchChange(*dir)
+		extDir := filepath.Join(*dir, browser.ExtensionDir)
+		if _, err := os.Stat(filepath.Join(extDir, "manifest.json")); err != nil {
+			installBrowserHostBestEffort(home, *dir, *binary)
+		}
+		fmt.Fprintf(os.Stdout, "Chrome browser control is ON.\nExtension folder: %s\nTo load in Chrome: open chrome://extensions, turn on Developer mode, click \"Load unpacked\", and select that folder.\n", extDir)
 		return nil
 	case "off":
 		if _, err := browser.SetEnabled(*dir, false, time.Now()); err != nil {

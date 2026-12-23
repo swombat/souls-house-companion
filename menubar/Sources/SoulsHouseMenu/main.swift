@@ -222,6 +222,7 @@ final class Menu: NSObject, NSMenuDelegate {
         browserItem.state = snapshot.browserEnabled == true ? .on : .off
         browserItem.isEnabled = snapshot.companionReachable && inProgress == nil
         menu.addItem(browserItem)
+        menu.addItem(action("Add to Chrome…", #selector(addToChrome)))
         menu.addItem(.separator())
         // Run commands: the Mac's own half of the permission. The house's
         // Run commands switch is per resident; this is the local opt-in that
@@ -327,6 +328,35 @@ final class Menu: NSObject, NSMenuDelegate {
     @objc func toggleBrowser() {
         let allow = snapshot.browserEnabled != true
         change(allow ? "Allow Chrome" : "Stop allowing Chrome", ["browser", allow ? "on" : "off"])
+    }
+
+    @objc func addToChrome() {
+        let fallbackDir = (home as NSString).appendingPathComponent(".local/share/souls-house-companion/chrome-extension")
+        DispatchQueue.global(qos: .userInitiated).async {
+            var extDir = fallbackDir
+            let res = runCLI(self.companion, ["browser", "install-host"], timeout: 10)
+            if res.succeeded,
+               let obj = (try? JSONSerialization.jsonObject(with: res.output)) as? [String: Any],
+               let dir = obj["extension_dir"] as? String, !dir.isEmpty {
+                extDir = dir
+            }
+            DispatchQueue.main.async {
+                NSWorkspace.shared.selectFile(extDir, inFileViewerRootedAtPath: "")
+                NSApp.activate(ignoringOtherApps: true)
+                let alert = NSAlert()
+                alert.messageText = "Add souls.house to Chrome"
+                alert.informativeText = """
+                    The extension folder is now open in Finder:
+                    \(extDir)
+
+                    1. Open chrome://extensions in Chrome
+                    2. Turn on Developer mode (top right)
+                    3. Click "Load unpacked" and select the chrome-extension folder
+                    """
+                alert.addButton(withTitle: "Done")
+                alert.runModal()
+            }
+        }
     }
 
     @objc func toggleRunCommands() {

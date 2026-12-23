@@ -98,7 +98,11 @@ func ParseRequest(raw []byte) (Request, error) {
 		req.IsBatch = true
 		// Track whether a tab_id will be in scope for each step so a batch
 		// that needs a tab_id before any open/explicit tab_id fails upfront.
+		// knownTabID is >0 when the carried-over tab came from an explicit
+		// tab_id and 0 when it came from an open step whose ID is assigned at
+		// runtime.
 		hasTabInScope := false
+		knownTabID := 0
 		for _, rs := range rawSteps {
 			step, err := parseStep(rs, true)
 			if err != nil {
@@ -107,11 +111,23 @@ func ParseRequest(raw []byte) (Request, error) {
 			if step.RequiresTab && !step.HasTabID && !hasTabInScope {
 				return Request{}, ErrInvalid
 			}
-			if step.Command == "open" || step.HasTabID {
+			switch step.Command {
+			case "open":
 				hasTabInScope = true
-			}
-			if step.Command == "close" && !step.HasTabID {
-				hasTabInScope = false
+				knownTabID = 0
+			case "close":
+				if !step.HasTabID {
+					hasTabInScope = false
+					knownTabID = 0
+				} else if hasTabInScope && (knownTabID == 0 || knownTabID == step.TabID) {
+					hasTabInScope = false
+					knownTabID = 0
+				}
+			default:
+				if step.HasTabID {
+					hasTabInScope = true
+					knownTabID = step.TabID
+				}
 			}
 			req.Steps = append(req.Steps, step)
 		}
@@ -397,7 +413,7 @@ func parseStep(fields map[string]json.RawMessage, inBatch bool) (Step, error) {
 	case "console", "network":
 		step.Mutating = false
 		if raw, ok := fields["limit"]; ok {
-			l, err := parseIntRange(raw, 1, 500)
+			l, err := parseIntRange(raw, 1, 200)
 			if err != nil {
 				return Step{}, ErrInvalid
 			}
@@ -435,7 +451,7 @@ func parseURL(raw json.RawMessage) (string, error) {
 		return "", err
 	}
 	lower := strings.ToLower(u)
-	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") && lower != "about:blank" {
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
 		return "", errors.New("unsupported URL scheme")
 	}
 	return u, nil

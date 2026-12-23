@@ -15,7 +15,10 @@ import (
 
 const (
 	maxBinaryResultBytes = 8 << 20
+	maxJSONResultBytes   = 8 << 20
 	maxBatchInlineBytes  = 6 << 20
+	resultPostHeadroom   = 2 * time.Second
+	cancelSettleTimeout  = 250 * time.Millisecond
 )
 
 // ProfileInfo describes a connected Chrome profile.
@@ -59,6 +62,10 @@ type profileConn struct {
 	connectedAt      time.Time
 
 	writeMu sync.Mutex
+	// callSlot serializes calls to a single Chrome profile so concurrent
+	// residents queue cleanly instead of colliding with extension "busy".
+	callSlot chan struct{}
+	closedCh chan struct{}
 
 	pendingMu sync.Mutex
 	pending   map[callKey]chan extResult
@@ -113,6 +120,9 @@ func (p *profileConn) closeAll() {
 		return
 	}
 	p.closed = true
+	if p.closedCh != nil {
+		close(p.closedCh)
+	}
 	for k, ch := range p.pending {
 		delete(p.pending, k)
 		close(ch)
@@ -243,6 +253,8 @@ func (b *Bridge) handleConn(ctx context.Context, conn net.Conn) {
 		extensionVersion: envelope.ExtensionVersion,
 		conn:             conn,
 		connectedAt:      time.Now(),
+		callSlot:         make(chan struct{}, 1),
+		closedCh:         make(chan struct{}),
 		pending:          map[callKey]chan extResult{},
 	}
 
@@ -257,8 +269,6 @@ func (b *Bridge) handleConn(ctx context.Context, conn net.Conn) {
 	}
 	isDefault := b.defaultProfile == pc.profileID
 	enabled := IsEnabled(b.StateDir)
-	b.lastSwitch = enabled
-	b.switchKnown = true
 	b.mu.Unlock()
 
 	if replaced != nil {
@@ -280,6 +290,9 @@ func (b *Bridge) handleConn(ctx context.Context, conn net.Conn) {
 	if err := pc.send(welcome); err != nil {
 		return
 	}
+	// Reconcile disk switch state without suppressing broadcasts if the switch
+	// changed just before this profile connected.
+	b.syncSwitchFromDisk()
 
 	// Read frames until disconnect or ctx cancellation.
 	done := make(chan struct{})
@@ -512,7 +525,7 @@ func (b *Bridge) Do(ctx context.Context, opID, residentID, residentName string, 
 		return nil, "json", ErrInvalid
 	}
 
-	opCtx, cancel := context.WithTimeout(ctx, time.Duration(req.TimeoutSeconds)*time.Second)
+	opCtx, cancel := stepContext(ctx, req.TimeoutSeconds)
 	defer cancel()
 	b.registerOp(opID, cancel)
 	defer b.unregisterOp(opID)
@@ -523,7 +536,7 @@ func (b *Bridge) Do(ctx context.Context, opID, residentID, residentName string, 
 	}
 
 	if !req.IsBatch {
-		res := b.execStep(opCtx, opID, 1, residentLabel, req.Steps[0], req.Steps[0].Params)
+		res, _ := b.execStep(opCtx, opID, 1, residentLabel, req.Steps[0], req.Steps[0].Params)
 		if req.Steps[0].Command == "screenshot" && res.OK {
 			decoded, decErr := base64.StdEncoding.DecodeString(res.BinaryBase64)
 			if decErr != nil || len(decoded) == 0 || len(decoded) > maxBinaryResultBytes {
@@ -550,7 +563,9 @@ func (b *Bridge) Do(ctx context.Context, opID, residentID, residentName string, 
 		return encodeJSON(jsonEnvelope{OK: true, Data: data})
 	}
 
-	// Batch execution: re-check house grant, local switch, pause, and deadline before every step.
+	// Batch execution: re-check the request policy snapshot, live local switch,
+	// pause state, and deadline before every step. (Live house grant revocation
+	// closes the companion websocket and cancels ctx.)
 	var (
 		lastProfileID string
 		lastTabID     int
@@ -564,24 +579,24 @@ func (b *Bridge) Do(ctx context.Context, opID, residentID, residentName string, 
 			if i == 0 {
 				return nil, "json", ErrDenied
 			}
-			return encodeJSON(jsonEnvelope{
+			return encodeBatchJSON(jsonEnvelope{
 				OK:      false,
 				Error:   "stopped",
 				Message: "Browser control was disabled before step",
 				Data:    batchData{Steps: stepResults, FailedStep: stepID},
-			})
+			}, stepResults, stepID)
 		}
 		if err := opCtx.Err(); err != nil {
 			code := "cancelled"
 			if errors.Is(err, context.DeadlineExceeded) {
 				code = "timeout"
 			}
-			return encodeJSON(jsonEnvelope{
+			return encodeBatchJSON(jsonEnvelope{
 				OK:      false,
 				Error:   code,
 				Message: "Operation deadline or cancellation reached before step",
 				Data:    batchData{Steps: stepResults, FailedStep: stepID},
-			})
+			}, stepResults, stepID)
 		}
 
 		params := cloneParams(step.Params)
@@ -589,7 +604,15 @@ func (b *Bridge) Do(ctx context.Context, opID, residentID, residentName string, 
 		effectiveTab := step.TabID
 		if step.RequiresTab && !step.HasTabID {
 			if !hasLastTab {
-				return nil, "json", ErrInvalid
+				if i == 0 {
+					return nil, "json", ErrInvalid
+				}
+				return encodeBatchJSON(jsonEnvelope{
+					OK:      false,
+					Error:   "invalid",
+					Message: "No tab in scope for batch step",
+					Data:    batchData{Steps: stepResults, FailedStep: stepID},
+				}, stepResults, stepID)
 			}
 			effectiveTab = lastTabID
 			params["tab_id"] = lastTabID
@@ -605,7 +628,7 @@ func (b *Bridge) Do(ctx context.Context, opID, residentID, residentName string, 
 			stepForExec.HasTabID = true
 		}
 
-		res := b.execStep(opCtx, opID, stepID, residentLabel, stepForExec, params)
+		res, usedProfile := b.execStep(opCtx, opID, stepID, residentLabel, stepForExec, params)
 		sr := batchStepResult{
 			Step:       stepID,
 			Command:    step.Command,
@@ -631,13 +654,13 @@ func (b *Bridge) Do(ctx context.Context, opID, residentID, residentName string, 
 		}
 		stepResults = append(stepResults, sr)
 		if !res.OK {
-			return encodeJSON(jsonEnvelope{
+			return encodeBatchJSON(jsonEnvelope{
 				OK:         false,
 				Error:      res.Error,
 				Message:    res.Message,
 				OpenDialog: res.OpenDialog,
 				Data:       batchData{Steps: stepResults, FailedStep: stepID},
-			})
+			}, stepResults, stepID)
 		}
 
 		// Update carried-over (profile_id, tab_id) for subsequent batch steps.
@@ -652,32 +675,63 @@ func (b *Bridge) Do(ctx context.Context, opID, residentID, residentName string, 
 				hasLastTab = true
 				if opened.ProfileID != "" {
 					lastProfileID = opened.ProfileID
+				} else if usedProfile != "" {
+					lastProfileID = usedProfile
 				} else if effectiveProfile != "" {
 					lastProfileID = effectiveProfile
+				} else {
+					lastProfileID = ""
 				}
 			}
 		case "close":
-			if hasLastTab && effectiveTab == lastTabID {
+			if hasLastTab && effectiveTab == lastTabID && (usedProfile == "" || lastProfileID == "" || usedProfile == lastProfileID) {
 				hasLastTab = false
 				lastTabID = 0
+				lastProfileID = ""
 			}
 		default:
 			if step.HasTabID {
 				lastTabID = step.TabID
 				hasLastTab = true
-				if step.ProfileID != "" {
+				if usedProfile != "" {
+					lastProfileID = usedProfile
+				} else {
 					lastProfileID = step.ProfileID
 				}
 			}
 		}
 	}
 
-	return encodeJSON(jsonEnvelope{OK: true, Data: batchData{Steps: stepResults}})
+	return encodeBatchJSON(jsonEnvelope{OK: true, Data: batchData{Steps: stepResults}}, stepResults, 0)
 }
 
-func (b *Bridge) execStep(ctx context.Context, opID string, stepID int, resident string, step Step, params map[string]any) extResult {
+func stepContext(ctx context.Context, timeoutSeconds int) (context.Context, context.CancelFunc) {
+	now := time.Now()
+	reqDur := time.Duration(timeoutSeconds) * time.Second
+	target := now.Add(reqDur)
+	if dl, ok := ctx.Deadline(); ok {
+		rem := time.Until(dl)
+		margin := resultPostHeadroom
+		if rem <= 4*time.Second {
+			margin = rem / 4
+		}
+		safe := dl.Add(-margin)
+		if safe.Before(target) {
+			target = safe
+		}
+	} else {
+		margin := resultPostHeadroom
+		if reqDur <= 4*time.Second {
+			margin = reqDur / 4
+		}
+		target = now.Add(reqDur - margin)
+	}
+	return context.WithDeadline(ctx, target)
+}
+
+func (b *Bridge) execStep(ctx context.Context, opID string, stepID int, resident string, step Step, params map[string]any) (extResult, string) {
 	if step.Command == "tabs" && step.ProfileID == "" {
-		return b.execTabsAllProfiles(ctx, opID, stepID, resident)
+		return b.execTabsAllProfiles(ctx, opID, stepID, resident), ""
 	}
 	pc, errCode := b.resolveProfile(step.ProfileID)
 	if pc == nil {
@@ -685,9 +739,9 @@ func (b *Bridge) execStep(ctx context.Context, opID string, stepID int, resident
 		if errCode == "profile_not_found" {
 			msg = "Requested Chrome profile is not connected"
 		}
-		return extResult{OK: false, Error: errCode, Message: msg}
+		return extResult{OK: false, Error: errCode, Message: msg}, ""
 	}
-	return b.callProfile(ctx, pc, opID, stepID, resident, step, params)
+	return b.callProfile(ctx, pc, opID, stepID, resident, step, params), pc.profileID
 }
 
 func (b *Bridge) execTabsAllProfiles(ctx context.Context, opID string, stepID int, resident string) extResult {
@@ -731,6 +785,29 @@ func (b *Bridge) execTabsAllProfiles(ctx context.Context, opID string, stepID in
 }
 
 func (b *Bridge) callProfile(ctx context.Context, pc *profileConn, opID string, stepID int, resident string, step Step, params map[string]any) extResult {
+	if expected := b.expectedVersion(); expected != "" && pc.extensionVersion != expected {
+		return extResult{
+			OK:      false,
+			Error:   "extension_reload_required",
+			Message: "Chrome extension version does not match companion; reload the extension in chrome://extensions",
+		}
+	}
+
+	select {
+	case pc.callSlot <- struct{}{}:
+		defer func() { <-pc.callSlot }()
+	case <-pc.closedCh:
+		return extResult{OK: false, Error: "chrome_not_connected", Message: "Chrome extension disconnected"}
+	case <-ctx.Done():
+		if !b.SwitchEnabled() {
+			return extResult{OK: false, Error: "stopped", Message: "Browser control turned off"}
+		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return extResult{OK: false, Error: "timeout", Message: "Browser step timed out while queued"}
+		}
+		return extResult{OK: false, Error: "cancelled", Message: "Browser step cancelled while queued"}
+	}
+
 	key := callKey{opID: opID, stepID: stepID}
 	ch, ok := pc.registerPending(key)
 	if !ok {
@@ -767,6 +844,15 @@ func (b *Bridge) callProfile(ctx context.Context, pc *profileConn, opID string, 
 			"op_id":   opID,
 			"step_id": stepID,
 		})
+		// Give the extension a brief window to unwind the cancelled call before
+		// releasing callSlot so the next queued caller doesn't hit "busy".
+		settle := time.NewTimer(cancelSettleTimeout)
+		select {
+		case <-ch:
+		case <-pc.closedCh:
+		case <-settle.C:
+		}
+		settle.Stop()
 		if step.Mutating {
 			msg := "Browser mutating step cancelled after dispatch; state may have changed"
 			if !b.SwitchEnabled() {
@@ -814,5 +900,42 @@ func encodeJSON(v any) ([]byte, string, error) {
 	if err != nil {
 		return nil, "json", err
 	}
+	if len(data) > maxJSONResultBytes {
+		fallback, _ := json.Marshal(jsonEnvelope{
+			OK:      false,
+			Error:   "result_too_large",
+			Message: "Browser result exceeded 8 MiB",
+		})
+		return fallback, "json", nil
+	}
 	return data, "json", nil
+}
+
+func encodeBatchJSON(env jsonEnvelope, steps []batchStepResult, failedStep int) ([]byte, string, error) {
+	data, err := json.Marshal(env)
+	if err != nil {
+		return nil, "json", err
+	}
+	if len(data) <= maxJSONResultBytes {
+		return data, "json", nil
+	}
+	stripped := make([]batchStepResult, len(steps))
+	for i, s := range steps {
+		s.Data = nil
+		if s.BinaryBase64 != "" {
+			s.BinaryBase64 = ""
+			s.BinaryOmittedInBatch = true
+		}
+		stripped[i] = s
+	}
+	fallback, err := json.Marshal(jsonEnvelope{
+		OK:      false,
+		Error:   "result_too_large",
+		Message: "Batch result exceeded 8 MiB; step data omitted",
+		Data:    batchData{Steps: stripped, FailedStep: failedStep},
+	})
+	if err != nil {
+		return nil, "json", err
+	}
+	return fallback, "json", nil
 }
