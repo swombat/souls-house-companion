@@ -334,7 +334,7 @@ final class Menu: NSObject, NSMenuDelegate {
         let fallbackDir = (home as NSString).appendingPathComponent(".local/share/souls-house-companion/chrome-extension")
         DispatchQueue.global(qos: .userInitiated).async {
             var extDir = fallbackDir
-            let res = runCLI(self.companion, ["browser", "install-host"], timeout: 10)
+            let res = runCLI(companion, ["browser", "install-host"], timeout: 10)
             if res.succeeded,
                let obj = (try? JSONSerialization.jsonObject(with: res.output)) as? [String: Any],
                let dir = obj["extension_dir"] as? String, !dir.isEmpty {
