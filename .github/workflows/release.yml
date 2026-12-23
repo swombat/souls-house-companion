@@ -36,7 +36,7 @@ jobs:
   build:
     # Apple Silicon. macos-14 was retired on 2 November 2026; the job asserts
     # the architecture of both binaries below rather than trusting the label.
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 60
     outputs:
       signed: ${{ steps.secrets.outputs.signed }}

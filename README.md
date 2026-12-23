@@ -46,7 +46,7 @@ which is a test receipt, not a support claim.
 ## Releases
 
 `.github/workflows/release.yml` runs on a pushed `v*` tag or manually
-(`workflow_dispatch`), on `macos-15` (Apple Silicon; both binaries are checked
+(`workflow_dispatch`), on `macos-26` (Apple Silicon; both binaries are checked
 to be arm64). It builds the darwin/arm64
 command-line companion (`scripts/build-macos.sh`) and the menu bar app
 (`scripts/build-menubar.sh`, which puts the companion inside the app) and

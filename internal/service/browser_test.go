@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -72,11 +73,23 @@ func TestBrowserAuthorizationAndErrorCodes(t *testing.T) {
 	}
 }
 
+// socketDir is a temp folder with a path short enough to hold a Unix socket.
+// On a Mac, t.TempDir() is already longer than the 104 bytes a socket allows.
+func socketDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "shc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
+}
+
 func TestBrowserTimeoutDeliveredThroughClient(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("browser unix socket bridge is Mac/Linux only")
 	}
-	dir := t.TempDir()
+	dir := socketDir(t)
 	if _, err := browser.SetEnabled(dir, true, time.Now()); err != nil {
 		t.Fatal(err)
 	}

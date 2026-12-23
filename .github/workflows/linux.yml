@@ -47,7 +47,7 @@ jobs:
     # The menu bar app and its MenuCore tests only build on macOS. Until this
     # job they were never run by CI. Also runs the darwin-only client test for
     # the run-commands opt-in report.
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -70,7 +70,7 @@ jobs:
           [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")" = ci-check ]
           [ "$("$app/Contents/MacOS/souls-house-companion" version)" = "$(dist/companion-darwin-arm64 version)" ]
       - name: Darwin client, service and command tests (run, not just compiled)
-        run: go test ./internal/client/ ./internal/service/ ./cmd/companion/
+        run: go test ./internal/browser/ ./internal/client/ ./internal/service/ ./cmd/companion/
 
   windows:
     # Runs the Windows path-boundary, state/owner, and Win32 app lifecycle tests

@@ -19,12 +19,24 @@ import (
 	"github.com/swombat/souls-house-companion/internal/policy"
 )
 
+// socketDir is a temp folder with a path short enough to hold a Unix socket.
+// On a Mac, t.TempDir() is already longer than the 104 bytes a socket allows.
+func socketDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "shc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
+}
+
 func grantBrowser(resident string) policy.Policy {
 	return policy.Policy{Residents: []policy.Resident{{ID: resident, Browser: true}}}
 }
 
 func TestSwitchFailClosedAndAtomic(t *testing.T) {
-	dir := t.TempDir()
+	dir := socketDir(t)
 	if IsEnabled(dir) {
 		t.Fatal("missing switch read as enabled")
 	}
@@ -173,7 +185,7 @@ func (f *fakeExt) sendMsg(v any) {
 }
 
 func TestBridgeEndToEndMultiProfileBatchScreenshotAndCancel(t *testing.T) {
-	dir := t.TempDir()
+	dir := socketDir(t)
 	if _, err := SetEnabled(dir, true, time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +353,7 @@ func TestBridgeEndToEndMultiProfileBatchScreenshotAndCancel(t *testing.T) {
 }
 
 func TestNativeHostRelay(t *testing.T) {
-	dir := t.TempDir()
+	dir := socketDir(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -377,7 +389,7 @@ func TestNativeHostRelay(t *testing.T) {
 }
 
 func TestBridgeQueuesConcurrentCallsPerProfile(t *testing.T) {
-	dir := t.TempDir()
+	dir := socketDir(t)
 	if _, err := SetEnabled(dir, true, time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -469,7 +481,7 @@ func TestBatchUpfrontCloseScopeAndAlignedLimits(t *testing.T) {
 }
 
 func TestBatchTwoProfileCarryOver(t *testing.T) {
-	dir := t.TempDir()
+	dir := socketDir(t)
 	if _, err := SetEnabled(dir, true, time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -514,7 +526,7 @@ func TestBatchTwoProfileCarryOver(t *testing.T) {
 }
 
 func TestStaleExtensionAndResultTooLargeAndSwitchBroadcastOnConnect(t *testing.T) {
-	dir := t.TempDir()
+	dir := socketDir(t)
 	if _, err := SetEnabled(dir, true, time.Now()); err != nil {
 		t.Fatal(err)
 	}
