@@ -111,6 +111,13 @@ func ParseRequest(raw []byte) (Request, error) {
 			if step.RequiresTab && !step.HasTabID && !hasTabInScope {
 				return Request{}, ErrInvalid
 			}
+			// A tab-dependent step that omits tab_id inherits both tab_id and
+			// profile_id together from the prior step; naming a profile_id
+			// without a tab_id would risk pairing a tab from one profile with
+			// another.
+			if step.RequiresTab && !step.HasTabID && step.ProfileID != "" {
+				return Request{}, ErrInvalid
+			}
 			switch step.Command {
 			case "open":
 				hasTabInScope = true

@@ -341,17 +341,19 @@ final class Menu: NSObject, NSMenuDelegate {
                 extDir = dir
             }
             DispatchQueue.main.async {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(extDir, forType: .string)
                 NSWorkspace.shared.selectFile(extDir, inFileViewerRootedAtPath: "")
                 NSApp.activate(ignoringOtherApps: true)
                 let alert = NSAlert()
                 alert.messageText = "Add souls.house to Chrome"
                 alert.informativeText = """
-                    The extension folder is now open in Finder:
+                    The extension folder is selected in Finder and its path has been copied to your clipboard:
                     \(extDir)
 
-                    1. Open chrome://extensions in Chrome
-                    2. Turn on Developer mode (top right)
-                    3. Click "Load unpacked" and select the chrome-extension folder
+                    1. Open chrome://extensions in Chrome and turn on Developer mode (top right)
+                    2. Drag the chrome-extension folder from Finder onto the chrome://extensions page
+                    3. Or click "Load unpacked", press ⌘⇧G, and paste the copied path
                     """
                 alert.addButton(withTitle: "Done")
                 alert.runModal()

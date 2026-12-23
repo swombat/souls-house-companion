@@ -452,6 +452,10 @@ func TestBatchUpfrontCloseScopeAndAlignedLimits(t *testing.T) {
 	if _, err := ParseRequest([]byte(`{"command":"batch","steps":[{"command":"click","tab_id":5,"ref":"e1"},{"command":"close","tab_id":6},{"command":"read_page"}]}`)); err != nil {
 		t.Fatalf("expected valid batch when closing a different tab_id, got %v", err)
 	}
+	// Explicit profile_id without tab_id on a tab-dependent step is rejected upfront.
+	if _, err := ParseRequest([]byte(`{"command":"batch","steps":[{"command":"open","url":"https://example.com","profile_id":"p_a"},{"command":"close","profile_id":"p_b"}]}`)); err == nil {
+		t.Fatal("expected ErrInvalid when tab-dependent step sets profile_id without tab_id")
+	}
 	// Aligned extension limits: console/network <= 200, no about:blank.
 	if _, err := ParseRequest([]byte(`{"command":"console","tab_id":1,"limit":200}`)); err != nil {
 		t.Fatalf("expected limit 200 valid, got %v", err)
