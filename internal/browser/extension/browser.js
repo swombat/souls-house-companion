@@ -154,7 +154,11 @@ export async function run({verb,params:p,resident}, profile_id, primary, session
     case "click":
     case "scroll": {
       if (p.ref) mutating(); // Resolving a ref may scroll it into view.
-      const {x,y} = p.ref ? await page(id,"resolve",p,session) : p;
+      let {x,y} = p.ref ? await page(id,"resolve",p,session) : p;
+      if (verb === "scroll" && x === undefined && y === undefined) {
+        const {cssVisualViewport:v} = await send("Page.getLayoutMetrics");
+        [x,y] = [v.clientWidth/2,v.clientHeight/2];
+      }
       requireValid(Number.isFinite(x) && Number.isFinite(y) && x >= 0 && y >= 0);
       if (verb === "scroll") {
         const {delta_x:deltaX=0,delta_y:deltaY=0} = p;

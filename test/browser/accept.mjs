@@ -142,6 +142,11 @@ async function unobservedInput(success, url) {
     }
     assert.equal((await input()).value, 'abcd');
   }
+  // With no target, scroll lands on the middle of the view.
+  await success('eval', { tab_id, expression: "document.body.style.height = '5000px'" });
+  await success('scroll', { tab_id, delta_y: 300 });
+  await until('page scrolled', async () =>
+    (await success('eval', { tab_id, expression: 'scrollY' })).data.value === 300);
   const { width, height } = await success('screenshot', { tab_id });
   assert(width > 100 && height > 100, `background screenshot is ${width}x${height}`);
   await success('close', { tab_id });
