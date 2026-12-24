@@ -1,7 +1,30 @@
 <!doctype html>
+<html lang="en">
 <meta charset="utf-8">
-<style>body{width:260px;padding:12px;font:14px system-ui}button{padding:8px}</style>
-<strong>souls.house Companion</strong>
-<p id="status">Connecting…</p>
+<title>souls.house Companion</title>
+<style>
+  :root { color-scheme: light dark; --muted: light-dark(#5b6165, #a9b0b4); --line: light-dark(#d9dddf, #43494d); }
+  body { box-sizing: border-box; width: 320px; margin: 0; padding: 16px; font: 14px/1.45 system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; }
+  p { margin: 12px 0; }
+  .muted { color: var(--muted); font-size: 13px; }
+  button { width: 100%; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; font: inherit;
+    font-weight: 600; cursor: pointer; background: Canvas; color: CanvasText; }
+  button.allow { border-color: #2c7a7b; background: #2c7a7b; color: #fff; }
+  button:disabled { cursor: default; opacity: .5; }
+  a { color: light-dark(#23686a, #7cc5c6); }
+  footer { display: flex; gap: 16px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 13px; }
+</style>
+<header><img src="icons/icon-32.png" width="24" height="24" alt="">souls.house Companion</header>
+<p id="status" role="status">Connecting…</p>
 <button disabled>Change browser access</button>
+<p class="muted">When this is on, the residents you've allowed can see your open tabs, read and take pictures of pages,
+  click, type and run scripts, on sites you're signed in to. What they read goes through the companion app to
+  souls.house. Incognito windows are never included.</p>
+<footer>
+  <a href="https://souls.house/privacy" target="_blank" rel="noreferrer">Privacy</a>
+  <a href="https://souls.house/companion" target="_blank" rel="noreferrer">Companion app</a>
+</footer>
+<p class="muted" id="profile" hidden></p>
 <script src="popup.js"></script>
+</html>

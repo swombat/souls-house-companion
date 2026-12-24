@@ -1,6 +1,11 @@
 import {run, detachAll, detach} from "./browser.js";
 
 const version = chrome.runtime.getManifest().version;
+// Only this development ID loads files refreshed by the companion. Chrome
+// updates the Store copy independently. Neither ID is authorized here:
+// native messaging and the host both enforce the exact origin allowlist.
+const unpacked = chrome.runtime.id === "ajaccdflanpgmplaajclagipabihdhcf";
+const protocol = 1;
 const views = new Set();
 let port, profile, primary, session, current;
 let enabled = false, status = "Disconnected";
@@ -44,7 +49,7 @@ async function connect() {
   const saved = await chrome.storage.local.get("profile_id");
   profile = saved.profile_id || `p_${crypto.randomUUID()}`;
   if (!saved.profile_id) await chrome.storage.local.set({profile_id:profile});
-  if (native === port) native.postMessage({type:"hello", protocol_version:1,
+  if (native === port) native.postMessage({type:"hello", protocol_version:protocol,
     extension_version:version, profile_id:profile});
 }
 
@@ -52,16 +57,22 @@ async function receive(native, msg) {
   if (port !== native) return;
   if (msg.type === "welcome") {
     stop("reconnecting");
+    if (msg.protocol_version !== protocol) {
+      status = "Incompatible protocol; update Chrome extension and companion";
+      refresh();
+      return;
+    }
     const expected = msg.expected_extension_version;
-    if (expected !== version || msg.protocol_version !== 1) {
-      status = "Reload required";
+    if (unpacked && expected && expected !== version) {
+      status = "Checking for update";
       refresh();
       const {last_reloaded_for} = await chrome.storage.local.get("last_reloaded_for");
-      if (expected && expected !== version && expected !== last_reloaded_for) {
+      if (native !== port) return;
+      if (expected !== last_reloaded_for) {
         await chrome.storage.local.set({last_reloaded_for:expected});
         if (native === port) chrome.runtime.reload();
+        return;
       }
-      return;
     }
     status = "Connected";
     primary = msg.default_profile === true;

@@ -14,8 +14,8 @@ import (
 // RunNativeHost bridges Chrome's 4-byte LE length-prefixed Native Messaging
 // stdio stream to the running companion daemon's <stateDir>/chrome.sock.
 func RunNativeHost(ctx context.Context, origin, stateDir string, stdin io.Reader, stdout io.Writer) error {
-	if origin != AllowedOrigin {
-		return errors.New("unexpected chrome extension origin")
+	if ClassifyOrigin(origin) == OriginDenied {
+		return ErrUnexpectedOrigin
 	}
 	sockPath := filepath.Join(stateDir, SocketFile)
 	var conn net.Conn

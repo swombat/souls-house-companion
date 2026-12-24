@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -96,7 +97,8 @@ func TestInstallNativeHostAndUnpack(t *testing.T) {
 		if err := json.Unmarshal(raw, &m); err != nil {
 			t.Fatal(err)
 		}
-		if m.Name != HostName || m.Path != binPath || m.Type != "stdio" || len(m.AllowedOrigins) != 1 || m.AllowedOrigins[0] != AllowedOrigin {
+		want := []string{AllowedOrigin, "chrome-extension://kbefeccjdoigfffocalbjhfeenpgdonf/"}
+		if m.Name != HostName || m.Path != binPath || m.Type != "stdio" || !slices.Equal(m.AllowedOrigins, want) {
 			t.Fatalf("unexpected manifest: %+v", m)
 		}
 	}
@@ -348,7 +350,8 @@ func TestBridgeEndToEndMultiProfileBatchScreenshotAndCancel(t *testing.T) {
 	}
 
 	// Profile B connects second -> default_profile: false (does not hijack).
-	extB, wB := dialFakeExt(t, dir, "p_beta", "0.1.0")
+	// The Store may be ahead of the companion. Both must handle real calls.
+	extB, wB := dialFakeExt(t, dir, "p_beta", "2.3.4")
 	defer extB.conn.Close()
 	if wB["default_profile"] != false {
 		t.Fatalf("second profile hijacked default: %+v", wB)
@@ -662,7 +665,29 @@ func TestBatchTwoProfileCarryOver(t *testing.T) {
 	}
 }
 
-func TestStaleExtensionAndResultTooLargeAndSwitchBroadcastOnConnect(t *testing.T) {
+func TestWrongProtocolNeverRegisters(t *testing.T) {
+	b := &Bridge{StateDir: socketDir(t)}
+	if err := b.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, protocol := range []int{0, 2} {
+		conn, err := net.Dial("unix", filepath.Join(b.StateDir, SocketFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+		f := fakeExt{conn: conn, t: t}
+		f.sendMsg(map[string]any{"type": "hello", "protocol_version": protocol,
+			"extension_version": b.expectedVersion(), "profile_id": "wrong"})
+		_, err = ReadFrame(conn, MaxToExtensionBytes)
+		conn.Close()
+		if !errors.Is(err, io.EOF) || len(b.StatusSnapshot().ConnectedProfiles) != 0 {
+			t.Fatalf("protocol %d: want rejection before welcome, got %v", protocol, err)
+		}
+	}
+}
+
+func TestOlderReleaseAndResultTooLargeAndSwitchBroadcastOnConnect(t *testing.T) {
 	dir := socketDir(t)
 	if _, err := SetEnabled(dir, true, time.Now()); err != nil {
 		t.Fatal(err)
@@ -674,12 +699,19 @@ func TestStaleExtensionAndResultTooLargeAndSwitchBroadcastOnConnect(t *testing.T
 	if err := b.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	stale, _ := dialFakeExt(t, dir, "p_stale", "0.1.0")
+	stale, welcome := dialFakeExt(t, dir, "p_stale", "0.1.0")
 	defer stale.conn.Close()
-
+	if welcome["expected_extension_version"] != "0.2.0" {
+		t.Fatalf("missing unpacked update hint: %v", welcome)
+	}
+	go func() {
+		call := stale.readMsg()
+		stale.sendMsg(map[string]any{"type": "result", "op_id": call["op_id"], "step_id": call["step_id"],
+			"ok": true, "data": map[string]any{"tabs": []map[string]any{{"tab_id": 1, "title": "Older"}}}})
+	}()
 	out, _, err := b.Do(ctx, "op_stale", "mira", "Mira", grantBrowser("mira"), []byte(`{"command":"tabs","profile_id":"p_stale"}`))
-	if err != nil || !bytes.Contains(out, []byte(`"extension_reload_required"`)) {
-		t.Fatalf("expected extension_reload_required, got err=%v out=%s", err, out)
+	if err != nil || !bytes.Contains(out, []byte(`"Older"`)) {
+		t.Fatalf("older compatible release failed, got err=%v out=%s", err, out)
 	}
 
 	// Test switch-off on disk just before a second profile connects still broadcasts to first profile.

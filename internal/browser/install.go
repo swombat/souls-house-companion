@@ -148,7 +148,7 @@ func InstallNativeHost(home, stateDir, binaryPath string) (string, []string, err
 		Description:    "souls.house companion Chrome bridge",
 		Path:           binaryPath,
 		Type:           "stdio",
-		AllowedOrigins: []string{AllowedOrigin},
+		AllowedOrigins: allowedOrigins(StoreExtensionID),
 	}
 	data, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
