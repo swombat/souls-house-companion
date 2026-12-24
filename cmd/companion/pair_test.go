@@ -27,6 +27,7 @@ type cmdHouse struct {
 	mu     sync.Mutex
 	hits   int
 	id     string
+	offer  any
 	claims []string // "pending", "approved", "expired", "cancelled", "unknown"
 	n      int
 	// onEnroll runs as the house commits an enrollment (e.g. a signal arriving).
@@ -42,6 +43,7 @@ func (h *cmdHouse) handler(w http.ResponseWriter, r *http.Request) {
 		var in map[string]any
 		json.NewDecoder(r.Body).Decode(&in)
 		h.id, _ = in["device_request_id"].(string)
+		h.offer = in["volumes"]
 		w.WriteHeader(201)
 		json.NewEncoder(w).Encode(map[string]any{"id": "pub1", "code": "ABCD-EFGH", "poll_secret": cmdSecret,
 			"expires_at": time.Now().Add(15 * time.Minute).UTC().Format(time.RFC3339), "poll_interval": 3})
@@ -169,6 +171,31 @@ func TestPairCommandHappyPathSavesStateAndPrintsEvents(t *testing.T) {
 	}
 }
 
+func TestPairCommandWithoutDisks(t *testing.T) {
+	p := newPairHarness(t, "approved")
+	p.deps.mounts = func() ([]volumes.Mount, error) {
+		t.Fatal("pairing without disks should not need discovery")
+		return nil, nil
+	}
+	if err := p.run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	p.house.mu.Lock()
+	offer, ok := p.house.offer.([]any)
+	p.house.mu.Unlock()
+	if !ok || len(offer) != 0 {
+		t.Fatal("expected an explicit empty volumes array on the wire")
+	}
+	state, err := client.Load(p.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := state.Ceiling.Residents
+	if !state.Paused || len(r) != 1 || r[0].ID != "r1" || r[0].Execute || len(r[0].Volumes) != 0 {
+		t.Fatal("expected paused enrollment with only r1 and no command or disk grants")
+	}
+}
+
 func TestPairCommandEndsWithExitThreeAndNoState(t *testing.T) {
 	for _, end := range []string{"expired", "cancelled"} {
 		p := newPairHarness(t, "pending", end)
@@ -201,7 +228,7 @@ func TestPairCommandWrongSecretIsAnErrorWithoutAnEvent(t *testing.T) {
 
 func TestPairCommandRefusesBeforeAnyNetworkCall(t *testing.T) {
 	for name, specs := range map[string][]string{
-		"unknown": {"nope"}, "denied": {"k-sealed"}, "duplicate": {"k-data", "k-data=write"}, "none": nil,
+		"unknown": {"nope"}, "denied": {"k-sealed"}, "duplicate": {"k-data", "k-data=write"}, "empty key": {""},
 	} {
 		p := newPairHarness(t, "approved")
 		err := p.run(context.Background(), specs...)

@@ -9,7 +9,7 @@ public struct PairVolume: Equatable {
     public let mountpoint: String
     /// What the owner sees next to the checkbox.
     public let label: String
-    /// The Mac's main disk, ticked by default.
+    /// The Mac's main disk, listed first.
     public let isMain: Bool
 }
 
