@@ -124,44 +124,41 @@ final class PairWindow: NSObject, NSWindowDelegate {
     // MARK: step 1
 
     private func showChoices(_ volumes: [PairVolume]?) {
-        guard let volumes else {
-            show(message: "souls.house couldn't read this Mac's disks. Quit souls.house from its menu, open it again and retry.",
-                 buttons: [button("Try again", #selector(retry)), button("Close", #selector(closeWindow))])
-            return
-        }
-        guard !volumes.isEmpty else {
-            show(message: "This Mac has no disk that souls.house can be given. Nothing was shared.",
-                 buttons: [button("Close", #selector(closeWindow))])
-            return
-        }
         // Nothing is ticked and write is off every time: sharing a disk is a
         // choice made here, not a default.
-        boxes = volumes.map { v in
+        boxes = (volumes ?? []).map { v in
             let b = NSButton(checkboxWithTitle: v.label, target: self, action: #selector(choiceChanged))
             b.state = .off
             return (v, b)
         }
         write.state = .off
-        var views: [NSView] = [title("Pair this Mac with souls.house"),
-                               text("Tick the disks souls.house's residents may read. A disk means every file on it that your user account can open, not one folder. Usually that is just the main disk.")]
-        views += boxes.map { $0.button }
-        views += [write,
-                  text("Residents may then also change, add and delete files there. Without this they can only read. Editing reaches the hidden files that start programs when you log in, so it is as strong as letting them run programs as you. Leave it off unless you need it.",
-                       secondary: true),
-                  text("souls.house can never reach more than this. On the website you choose which residents get it, and you can narrow it there.",
-                       secondary: true),
-                  row([button("Cancel", #selector(closeWindow)),
-                       button("Get a pairing code", #selector(getCode), primary: true)])]
+        var views: [NSView] = [title("Pair this Mac with souls.house")]
+        if volumes == nil {
+            views.append(text("Couldn't list this Mac's disks. You can still pair without sharing files, or try listing the disks again."))
+        } else if boxes.isEmpty {
+            views.append(text("No shareable disks were found. You can still pair without sharing files."))
+        } else {
+            views.append(text("Leave every disk unticked to pair without sharing files. If you tick a disk, residents may read every file on it that your user account can open, not just one folder."))
+            views += boxes.map { $0.button }
+            views += [write,
+                      text("Residents may then also change, add and delete files there. Without this they can only read. Editing reaches the hidden files that start programs when you log in, so it is as strong as letting them run programs as you. Leave it off unless you need it.",
+                           secondary: true),
+                      text("On the website you choose which residents get disk access, and you can narrow it there.",
+                           secondary: true)]
+        }
+        views.append(text("Chrome and Mac app control have separate permissions. Pairing doesn't turn either on. Running commands starts off, too.",
+                          secondary: true))
+        var buttons = [button("Cancel", #selector(closeWindow))]
+        if volumes == nil { buttons.append(button("Try listing disks again", #selector(retry))) }
+        buttons.append(button("Get a pairing code", #selector(getCode), primary: true))
+        views.append(row(buttons))
         set(views)
         choiceChanged()
     }
 
     @objc private func choiceChanged() {
-        // The last row of the stack is the buttons; the code button needs a disk ticked.
-        if let buttons = stack.arrangedSubviews.last as? NSStackView,
-           let go = buttons.arrangedSubviews.last as? NSButton {
-            go.isEnabled = boxes.contains { $0.button.state == .on }
-        }
+        write.isEnabled = boxes.contains { $0.button.state == .on }
+        if !write.isEnabled { write.state = .off }
     }
 
     // MARK: step 2
@@ -170,7 +167,6 @@ final class PairWindow: NSObject, NSWindowDelegate {
         let chosen = boxes.filter { $0.button.state == .on }.map {
             PairChoice(key: $0.volume.key, write: write.state == .on)
         }
-        guard !chosen.isEmpty else { return }
         let args = pairArguments(url: houseURL, name: pairDeviceName(Host.current().localizedName), choices: chosen)
         show(message: "Getting your pairing code…", buttons: [button("Cancel", #selector(cancelRun))])
         stopping = false

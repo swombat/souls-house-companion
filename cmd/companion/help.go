@@ -186,7 +186,8 @@ offer (read-only or read and write), pairs with the house, installs and starts
 the user service, installs the system tray when a tray host is available, and
 offers to enable systemd lingering on Linux.
 
-Run commands is NOT enabled during setup.
+Press Return at volume selection to share none. In noninteractive setup,
+omit --volume to share none. Run commands is NOT enabled during setup.
 
 Flags:
   --url URL            House origin (default "https://souls.house")
@@ -221,7 +222,7 @@ Flags:
   --state-dir PATH     Private state directory
 `
 
-const pairHelpText = `Usage: souls-house-companion pair --url URL --name NAME --volume SPEC [--volume SPEC ...] [flags]
+const pairHelpText = `Usage: souls-house-companion pair --url URL --name NAME [--volume SPEC ...] [flags]
 
 Pair this computer with a souls.house instance using a pairing code.
 By default emits JSON lines on stdout (used by the macOS menu app).
@@ -231,7 +232,7 @@ Pairing always saves the device paused; run 'install --user' and 'resume'
 Flags:
   --url URL            HTTPS house origin (required)
   --name NAME          Computer name shown to the house owner (required)
-  --volume SPEC        Volume KEY or KEY=write to offer (repeatable, required)
+  --volume SPEC        Volume KEY or KEY=write to offer (repeatable; omit for none)
   --human              Print human-readable instructions instead of JSON lines
   --state-dir PATH     Private state directory
 `

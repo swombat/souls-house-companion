@@ -303,6 +303,80 @@ func TestSetupNonInteractiveAgainstFakeHouse(t *testing.T) {
 	}
 }
 
+func TestSetupDiskless(t *testing.T) {
+	root := volumes.Mount{Key: "k-root", Mountpoint: "/", Filesystem: "ext4"}
+	efi := volumes.Mount{Key: "k-efi", Mountpoint: "/boot/efi", Filesystem: "vfat"}
+	for _, tt := range []struct {
+		name        string
+		interactive bool
+		input       string
+		mounts      []volumes.Mount
+		flags       []string
+		wantErr     string
+	}{
+		{name: "return", interactive: true, input: "\ny\n", mounts: []volumes.Mount{root}},
+		{name: "no eligible mounts", interactive: true, input: "y\n", mounts: []volumes.Mount{efi}},
+		{name: "noninteractive"},
+		{name: "accept defaults", interactive: true, flags: []string{"--yes"}},
+		{name: "noninteractive write", flags: []string{"--write"}, wantErr: "--write requires"},
+		{name: "return with write", interactive: true, input: "\n", mounts: []volumes.Mount{root}, flags: []string{"--write"}, wantErr: "--write requires"},
+		{name: "no eligible mounts with write", interactive: true, mounts: []volumes.Mount{efi}, flags: []string{"--write"}, wantErr: "--write requires"},
+		{name: "invalid number", interactive: true, input: "2\n", mounts: []volumes.Mount{root}, wantErr: "invalid volume selection"},
+		{name: "empty list entry", interactive: true, input: "1,\n", mounts: []volumes.Mount{root}, wantErr: "invalid volume selection"},
+		{name: "invalid flag", mounts: []volumes.Mount{efi}, flags: []string{"--volume", "/boot/efi"}, wantErr: "excluded from setup"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := newPairHarness(t, "approved")
+			home := t.TempDir()
+			out := &bytes.Buffer{}
+			plat := &fakeSetupPlatform{}
+			deps := setupDeps{
+				in: strings.NewReader(tt.input), out: out, interactive: tt.interactive, home: home,
+				client: p.deps.client, now: p.deps.now, sleep: p.deps.sleep, platform: plat,
+				mounts: func() ([]volumes.Mount, error) {
+					if tt.mounts == nil {
+						t.Fatal("diskless noninteractive setup should not discover mounts")
+					}
+					return tt.mounts, nil
+				},
+			}
+			args := []string{"--state-dir", p.dir, "--url", p.url, "--name", "test-box", "--tray=no", "--linger=no"}
+			err := setupCommand(context.Background(), home, append(args, tt.flags...), deps)
+			if strings.Contains(out.String(), "Allow residents to edit files") {
+				t.Fatal("setup asked about write access without a valid volume selection")
+			}
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(formatDiagnostic(err), tt.wantErr) {
+					t.Fatalf("expected %q, got %v", tt.wantErr, err)
+				}
+				if p.house.hits != 0 || plat.installedDir != "" {
+					t.Fatal("invalid selection proceeded to pairing or installation")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("diskless setup: %v\n%s", err, out)
+			}
+			if !strings.Contains(out.String(), "Local volumes: none") || plat.startedUnit == "" {
+				t.Fatalf("missing diskless summary or service start:\n%s", out)
+			}
+			wireVolumes, ok := p.house.offer.([]any)
+			if !ok || len(wireVolumes) != 0 {
+				t.Fatalf("expected empty wire volume array, got %#v", p.house.offer)
+			}
+			state, err := client.Load(p.dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range state.Ceiling.Residents {
+				if r.Execute || len(r.Volumes) != 0 {
+					t.Fatal("diskless setup granted execute or volume access")
+				}
+			}
+		})
+	}
+}
+
 func TestSetupRefusesBeforeNetworkWhenManagerUnreachableOrDeclined(t *testing.T) {
 	p := newPairHarness(t, "approved")
 	home := t.TempDir()

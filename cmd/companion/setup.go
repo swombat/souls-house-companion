@@ -180,17 +180,17 @@ func setupCommand(ctx context.Context, home string, args []string, d setupDeps) 
 		return err
 	}
 
-	allMounts, err := d.mounts()
-	if err != nil {
-		return newUserError("companion setup: could not discover local mounts: "+err.Error(), err)
-	}
-	offered := filterSetupMounts(allMounts, d.home, d.platform.mountSize)
-	if len(offered) == 0 && len(volFlags) == 0 {
-		return newUserError("companion setup: no eligible local filesystems found to offer (run 'souls-house-companion volumes' to inspect mounts)", nil)
-	}
-
 	reader := bufio.NewReader(d.in)
 	canPrompt := d.interactive && !*yes
+	var allMounts []volumes.Mount
+	var offered []offeredMount
+	if canPrompt || len(volFlags) > 0 {
+		allMounts, err = d.mounts()
+		if err != nil {
+			return newUserError("companion setup: could not discover local mounts: "+err.Error(), err)
+		}
+		offered = filterSetupMounts(allMounts, d.home, d.platform.mountSize)
+	}
 
 	houseURL := strings.TrimSpace(*urlFlag)
 	if houseURL == "" {
@@ -229,18 +229,21 @@ func setupCommand(ctx context.Context, home string, args []string, d setupDeps) 
 		if err != nil {
 			return err
 		}
-	} else {
-		if !canPrompt {
-			return newUserError("companion setup: non-interactive setup requires at least one --volume (e.g. --volume /)", nil)
-		}
+	} else if canPrompt {
 		pairSpecs, selected, err = promptVolumes(reader, d.out, offered, *writeDefault)
 		if err != nil {
 			return err
 		}
 	}
+	if *writeDefault && len(pairSpecs) == 0 {
+		return newUserError("companion setup: --write requires at least one selected volume", nil)
+	}
 
 	// Explicit pre-pairing summary before requesting any code from the house.
 	fmt.Fprintf(d.out, "\nReady to pair with %s as %q:\n", houseURL, compName)
+	if len(selected) == 0 {
+		fmt.Fprintln(d.out, "  - Local volumes: none")
+	}
 	for _, sv := range selected {
 		fmt.Fprintf(d.out, "  - %s: %s\n", formatMountLine(sv.Offer), formatAccessLabel(sv.Access))
 	}
@@ -464,22 +467,26 @@ func promptYesNo(r *bufio.Reader, w io.Writer, prompt string, defaultYes bool) (
 }
 
 func promptVolumes(r *bufio.Reader, w io.Writer, offered []offeredMount, defaultWrite bool) ([]string, []selectedVolume, error) {
+	if len(offered) == 0 {
+		fmt.Fprintln(w, "\nNo eligible local volumes found.")
+		return nil, nil, nil
+	}
 	fmt.Fprintln(w, "\nAvailable local volumes:")
 	for i, om := range offered {
 		fmt.Fprintf(w, "  [%d] %s\n", i+1, formatMountLine(om))
 	}
-	rawChoice, err := promptLine(r, w, "Select volumes by number, comma-separated [1]: ", "1")
+	rawChoice, err := promptLine(r, w, "Select volumes by number, comma-separated (press Return for none): ", "")
 	if err != nil {
 		return nil, nil, err
+	}
+	if rawChoice == "" {
+		return nil, nil, nil
 	}
 	parts := strings.Split(rawChoice, ",")
 	seen := make(map[int]bool)
 	var picked []offeredMount
 	for _, part := range parts {
 		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
 		idx, convErr := strconv.Atoi(part)
 		if convErr != nil || idx < 1 || idx > len(offered) {
 			return nil, nil, newUserError(fmt.Sprintf("companion setup: invalid volume selection %q", sanitizeToken(part)), nil)
@@ -489,9 +496,6 @@ func promptVolumes(r *bufio.Reader, w io.Writer, offered []offeredMount, default
 		}
 		seen[idx] = true
 		picked = append(picked, offered[idx-1])
-	}
-	if len(picked) == 0 {
-		return nil, nil, newUserError("companion setup: at least one volume must be selected", nil)
 	}
 	access := policy.Read
 	if defaultWrite {

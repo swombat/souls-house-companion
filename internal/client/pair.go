@@ -61,11 +61,12 @@ type PairOffer struct {
 // PairOffers resolves --volume KEY[=write] specs against discovered mounts.
 // Unknown, ungrantable or duplicate keys are refused before any network call.
 func PairOffers(mounts []volumes.Mount, specs []string) ([]PairOffer, error) {
-	if len(specs) == 0 || len(specs) > pairMaxVolumes {
-		return nil, errors.New("between 1 and 16 volumes required")
+	if len(specs) > pairMaxVolumes {
+		return nil, errors.New("at most 16 volumes allowed")
 	}
 	seen := make(map[string]bool)
-	var offers []PairOffer
+	// An explicit empty list offers no disks. A missing list is invalid.
+	offers := make([]PairOffer, 0, len(specs))
 	for _, spec := range specs {
 		key, access := spec, policy.Read
 		if k, ok := strings.CutSuffix(spec, "=write"); ok {
@@ -208,7 +209,7 @@ func (c *Client) Pair(ctx context.Context, req PairRequest) (State, error) {
 	if err := validateURL(req.URL); err != nil {
 		return zero, err
 	}
-	if !validPairName(req.Name) || len(req.Offers) == 0 || len(req.Offers) > pairMaxVolumes {
+	if !validPairName(req.Name) || req.Offers == nil || len(req.Offers) > pairMaxVolumes {
 		return zero, errors.New("invalid pairing name or volumes")
 	}
 	var idBytes [12]byte

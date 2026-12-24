@@ -140,8 +140,9 @@ final class PairingTests: XCTestCase {
     // MARK: running pair
 
     /// Runs a fake pair and returns every state it reported, waiting for the final one.
-    func run(_ body: String, cancelWhen: ((PairState) -> Bool)? = nil, timeout: TimeInterval = 10) throws -> [PairState] {
-        let run = PairingRun(path: try script(body), args: ["pair"])
+    func run(_ body: String, args: [String] = ["pair"],
+             cancelWhen: ((PairState) -> Bool)? = nil, timeout: TimeInterval = 10) throws -> [PairState] {
+        let run = PairingRun(path: try script(body), args: args)
         let lock = NSLock()
         var states: [PairState] = []
         let done = XCTestExpectation(description: "final state")
@@ -153,6 +154,18 @@ final class PairingTests: XCTestCase {
         wait(for: [done], timeout: timeout)
         lock.lock(); defer { lock.unlock() }
         return states
+    }
+
+    func testDisklessPairLaunchesWithoutAnyVolumeArguments() throws {
+        let args = pairArguments(url: "https://souls.house", name: "This Mac", choices: [])
+        let states = try run("""
+            [ "$#" -eq 5 ] && [ "$1" = pair ] && [ "$2" = --url ] &&
+                [ "$3" = https://souls.house ] && [ "$4" = --name ] &&
+                [ "$5" = "This Mac" ] || exit 1
+            echo '{"event":"code","code":"ABCD-EFGH"}'
+            echo '{"event":"paired","device_id":"d1","paused":true}'
+            """, args: args)
+        XCTAssertEqual(states, [.code("ABCD-EFGH", expiresAt: nil), .pairedPaused])
     }
 
     func testPairedAfterCode() throws {

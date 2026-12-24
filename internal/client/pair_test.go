@@ -363,7 +363,7 @@ func TestPairOffers(t *testing.T) {
 		}
 	}
 	for name, specs := range map[string][]string{
-		"unknown": {"nope"}, "denied": {"k-sealed"}, "denied write": {"k-sealed=write"}, "empty key": {""}, "empty": {},
+		"unknown": {"nope"}, "denied": {"k-sealed"}, "denied write": {"k-sealed=write"}, "empty key": {""},
 		"duplicate": {"k-data", "k-data=write"}, "bare write": {"=write"}, "unknown access": {"k-data=admin"},
 	} {
 		if _, err := PairOffers(mounts, specs); err == nil {

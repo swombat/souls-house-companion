@@ -36,15 +36,22 @@ The installed plist can load at the next login.
 ## Pairing and permissions
 
 **The usual way, without Terminal:** in the menu bar app, choose
-"Pair this Mac…" (shown while the Mac is not paired yet). Tick the disks to
-offer (the main disk is ticked), choose Read only or Read and write, and press
-"Get a pairing code". The app runs `souls-house-companion pair`, shows the
+"Pair this Mac…" (shown while the Mac is not paired yet). No disks are ticked
+by default. Leave them all unticked to pair without sharing files, even if
+there are no shareable disks. To share files, tick the disks to offer; they
+are read-only unless you also allow editing. Press "Get a pairing code".
+The app runs `souls-house-companion pair`, shows the
 code, and the owner types it on souls.house under Settings → Computers → Add a
 computer; the code works for 15 minutes and "Cancel" ends the attempt without
 writing anything. When the house approves, the app resumes the companion and
 the menu updates. What is offered here is only a ceiling: the owner still
 chooses on the website which residents get it. The steps below are the
 command-line route.
+
+Pairing does not turn on Chrome or Mac app control. They are separate from
+disk sharing and have their own permissions and setup (see [desktop
+control](desktop.md)). Running commands starts off and requires a separate
+local opt-in and a house grant.
 
 1. `souls-house-companion volumes` shows real OS UUID-based identities.
    APFS Data is distinct from sealed System (denied); a `/` grant cannot
@@ -69,10 +76,12 @@ command-line route.
 
 ### Pair with a code (no grant file)
 
-`souls-house-companion pair --url https://souls.house --name "NAME" --volume KEY[=write] [--volume ...] [--state-dir DIR]`
+`souls-house-companion pair --url https://souls.house --name "NAME" [--volume KEY[=write] ...] [--state-dir DIR]`
 
-KEY is a grantable `key` from `volumes` (read unless `=write`). The command
-offers those volumes, prints `{"event":"code","code":"ABCD-EFGH","expires_at":...}`
+With a companion that supports diskless pairing, omit `--volume` entirely
+to offer no disks. If supplied, KEY is a grantable `key` from `volumes`
+(read unless `=write`). The command
+prints `{"event":"code","code":"ABCD-EFGH","expires_at":...}`
 and waits. The owner types the code into souls.house Settings, Computers, Add a
 computer, and chooses the residents. Then it enrolls and saves state, prints
 `{"event":"paired","device_id":...,"paused":true}` and exits 0. A new pairing

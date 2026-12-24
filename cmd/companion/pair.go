@@ -80,15 +80,19 @@ func canPairOverState(dir string) error {
 // never got or kept the answer, 130 for a signal while waiting. The
 // token and poll secret never leave client.Pair.
 func pairCommand(ctx context.Context, dir, base, name string, specs []string, d pairDeps) error {
-	if base == "" || name == "" || len(specs) == 0 {
-		return pairFailure(errors.New("url, name and at least one volume required"))
+	if base == "" || name == "" {
+		return pairFailure(errors.New("url and name required"))
 	}
 	if err := canPairOverState(dir); err != nil {
 		return pairFailure(err)
 	}
-	mounts, err := d.mounts()
-	if err != nil {
-		return pairFailure(err)
+	var mounts []volumes.Mount
+	if len(specs) > 0 {
+		var err error
+		mounts, err = d.mounts()
+		if err != nil {
+			return pairFailure(err)
+		}
 	}
 	offers, err := client.PairOffers(mounts, specs)
 	if err != nil {
