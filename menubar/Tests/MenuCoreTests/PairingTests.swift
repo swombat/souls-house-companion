@@ -159,7 +159,7 @@ final class PairingTests: XCTestCase {
     }
 
     func testDisklessPairLaunchesWithoutAnyVolumeArguments() throws {
-        let args = pairArguments(url: "https://souls.house", name: "This Mac", choices: [])
+        let args = pairArguments(url: "https://souls.house", name: "This Mac", choices: [], laterResidents: false)
         let states = try run("""
             [ "$#" -eq 5 ] && [ "$1" = pair ] && [ "$2" = --url ] &&
                 [ "$3" = https://souls.house ] && [ "$4" = --name ] &&
