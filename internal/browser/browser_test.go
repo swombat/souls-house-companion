@@ -6,10 +6,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"image/png"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -96,6 +99,140 @@ func TestInstallNativeHostAndUnpack(t *testing.T) {
 		if m.Name != HostName || m.Path != binPath || m.Type != "stdio" || len(m.AllowedOrigins) != 1 || m.AllowedOrigins[0] != AllowedOrigin {
 			t.Fatalf("unexpected manifest: %+v", m)
 		}
+	}
+}
+
+func TestEmbeddedExtensionMetadataAndIcons(t *testing.T) {
+	extFS := EmbeddedExtensionFS()
+	raw, err := fs.ReadFile(extFS, "manifest.json")
+	if err != nil {
+		t.Fatalf("read embedded manifest.json: %v", err)
+	}
+	var m struct {
+		Name        string            `json:"name"`
+		Description string            `json:"description"`
+		HomepageURL string            `json:"homepage_url"`
+		Icons       map[string]string `json:"icons"`
+		Action      struct {
+			DefaultPopup string            `json:"default_popup"`
+			DefaultTitle string            `json:"default_title"`
+			DefaultIcon  map[string]string `json:"default_icon"`
+		} `json:"action"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("parse embedded manifest.json: %v", err)
+	}
+	if m.Name != "souls.house Companion" {
+		t.Fatalf("unexpected name: %q", m.Name)
+	}
+	if m.Description == "" || len(m.Description) > 132 {
+		t.Fatalf("description missing or exceeds Chrome Web Store 132-char limit: len=%d %q", len(m.Description), m.Description)
+	}
+	if m.HomepageURL != "https://souls.house" {
+		t.Fatalf("unexpected homepage_url: %q", m.HomepageURL)
+	}
+	if m.Action.DefaultTitle != "souls.house Companion" {
+		t.Fatalf("unexpected action.default_title: %q", m.Action.DefaultTitle)
+	}
+	wantSizes := []int{16, 32, 48, 128}
+	for _, sz := range wantSizes {
+		key := strconv.Itoa(sz)
+		for label, table := range map[string]map[string]string{"icons": m.Icons, "action.default_icon": m.Action.DefaultIcon} {
+			rel, ok := table[key]
+			if !ok || rel == "" {
+				t.Fatalf("%s missing size %s", label, key)
+			}
+			pngBytes, err := fs.ReadFile(extFS, rel)
+			if err != nil {
+				t.Fatalf("%s[%s] (%s): %v", label, key, rel, err)
+			}
+			cfg, err := png.DecodeConfig(bytes.NewReader(pngBytes))
+			if err != nil {
+				t.Fatalf("%s[%s] (%s) invalid PNG: %v", label, key, rel, err)
+			}
+			if cfg.Width != sz || cfg.Height != sz {
+				t.Fatalf("%s[%s] (%s): got %dx%d, want %dx%d", label, key, rel, cfg.Width, cfg.Height, sz, sz)
+			}
+		}
+	}
+}
+
+func TestNormalizeExtensionVersion(t *testing.T) {
+	valid := map[string]string{
+		"v0.7.1":        "0.7.1",
+		"0.7.1":         "0.7.1",
+		"V1.2.3.4":      "1.2.3.4",
+		"v0.7.1-rc.1":   "0.7.1",
+		"v0.7.1+build1": "0.7.1",
+		"0.1":           "0.1",
+		"1":             "1",
+	}
+	for in, want := range valid {
+		got, ok := NormalizeExtensionVersion(in)
+		if !ok || got != want {
+			t.Fatalf("NormalizeExtensionVersion(%q) = (%q, %v), want (%q, true)", in, got, ok, want)
+		}
+	}
+	invalid := []string{
+		"", "development", "dev-0365849", "03658490254a", "0.0.0", "v0",
+		"v0.01.0", "v1.2.3.4.5", "v0.65536.0", "v1..2",
+	}
+	for _, in := range invalid {
+		if got, ok := NormalizeExtensionVersion(in); ok {
+			t.Fatalf("NormalizeExtensionVersion(%q) = (%q, true), want false", in, got)
+		}
+	}
+}
+
+func TestExtensionVersionFollowsCompanionVersion(t *testing.T) {
+	t.Cleanup(func() { SetCompanionVersion("") })
+	SetCompanionVersion("v0.7.1")
+	if got := ExpectedExtensionVersion(); got != "0.7.1" {
+		t.Fatalf("ExpectedExtensionVersion = %q, want 0.7.1", got)
+	}
+
+	stateDir := t.TempDir()
+	// SyncUnpackedExtension is a no-op when chrome-extension has never been unpacked.
+	if err := SyncUnpackedExtension(stateDir); err != nil {
+		t.Fatalf("SyncUnpackedExtension on empty stateDir: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, ExtensionDir)); !os.IsNotExist(err) {
+		t.Fatalf("SyncUnpackedExtension unexpectedly created %s", ExtensionDir)
+	}
+
+	// Seed an older v0.7.0-era unpacked manifest (0.1.0, no icons) and verify SyncUnpackedExtension refreshes it.
+	extDir := filepath.Join(stateDir, ExtensionDir)
+	if err := os.MkdirAll(extDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(extDir, "manifest.json"), []byte(`{"manifest_version":3,"name":"souls.house Companion","version":"0.1.0"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncUnpackedExtension(stateDir); err != nil {
+		t.Fatalf("SyncUnpackedExtension refresh: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(extDir, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["version"] != "0.7.1" {
+		t.Fatalf("unpacked manifest version = %v, want 0.7.1", m["version"])
+	}
+	if m["homepage_url"] != "https://souls.house" {
+		t.Fatalf("unpacked manifest homepage_url = %v", m["homepage_url"])
+	}
+	if _, err := os.Stat(filepath.Join(extDir, "icons", "icon-128.png")); err != nil {
+		t.Fatalf("unpacked icon-128.png missing: %v", err)
+	}
+
+	// Dev version falls back cleanly to embedded manifest version.
+	SetCompanionVersion("dev-0365849")
+	if got := ExpectedExtensionVersion(); got != "0.1.0" {
+		t.Fatalf("dev ExpectedExtensionVersion = %q, want 0.1.0", got)
 	}
 }
 
