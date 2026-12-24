@@ -63,6 +63,9 @@ export function nativeWire() {
               browser_enabled: true, default_profile: true,
             });
             ready = true;
+          } else if (message.type === 'set_switch') {
+            assert.equal(typeof message.enabled, 'boolean');
+            send({type:'switch_state', browser_enabled:message.enabled});
           } else if (message.type === 'result') {
             const finish = pending.get(message.op_id);
             assert(finish, 'unexpected native result op_id');

@@ -305,6 +305,23 @@ async function scenario(cdp, wire, origin) {
   assert.equal(state.visibility, 'visible');
   assert.equal(state.focused, true);
   assert.equal(state.active, 'foreground-field');
+  // Open the packaged popup as an extension page only after the two-tab
+  // assertions. Its runtime port talks to the real worker and fixture host.
+  const {targetId} = await cdp('Target.createTarget', {url:`chrome-extension://${extensionID}/popup.html`});
+  const popup = await attach(cdp,targetId);
+  const expectPopup = async (label, text) => until(label, () => popup.eval(
+    `document.querySelector('button:enabled')?.textContent === ${JSON.stringify(label)} &&
+     document.querySelector('#status').textContent === ${JSON.stringify(text)}`));
+  const off = () => expectPopup('Allow browser access', "Residents can't use Chrome.");
+  await off();
+  assert.deepEqual(await popup.eval('Array.from(document.links, a => a.href)'),
+    ['https://souls.house/privacy','https://souls.house/companion']);
+  await popup.eval('document.querySelector("button").click()');
+  await expectPopup('Stop browser access', "Residents you've allowed can use Chrome.");
+  await popup.eval('document.querySelector("button").click()');
+  await off();
+  assert.equal((await wire.call('tabs', {})).error, 'disabled');
+  console.log('PASS: popup links, off/on/off with worker and native host, final call refused');
   console.log(`PASS: ${expected.length} uninterrupted foreground keystrokes; background open/read_page/type/screenshot; switch-off refuses all four calls`);
 }
 
