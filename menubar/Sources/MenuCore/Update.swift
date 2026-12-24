@@ -64,7 +64,11 @@ public func stageUpdate(for app: String, current: String, work: String,
     guard run("/usr/bin/ditto", ["-x", "-k", zip, unpacked]).succeeded else {
         return .failed("Couldn't unpack the update")
     }
-    let new = "\(unpacked)/souls-house-companion-\(version)-darwin-arm64/souls.house.app"
+    // The zip isn't trusted yet: a link in the folder above the app would put
+    // everything from here on outside our private directory.
+    let folder = "\(unpacked)/souls-house-companion-\(version)-darwin-arm64"
+    let new = folder + "/souls.house.app"
+    guard !isSymlink(unpacked), !isSymlink(folder) else { return .failed("Couldn't unpack the update") }
     guard isSignedRelease(new, run: run) else {
         return .failed("The update's Apple signature didn't check out, so it wasn't installed")
     }
@@ -75,31 +79,40 @@ public func stageUpdate(for app: String, current: String, work: String,
     return .ready(StagedUpdate(version: version, app: new))
 }
 
-/// Exchanges the staged app with `app` in one step, so there is always a whole
-/// app at that path; the old one ends up where the staged one was. The staged
-/// copy may have waited a while, so its signature is checked again first.
-/// Returns nil on success; any failure leaves `app` as it was.
-public func swapIn(_ staged: StagedUpdate, for app: String,
-                   run: (String, [String]) -> CLIResult,
-                   swap: (String, String) -> Bool = swapPaths) -> String? {
-    guard isSignedRelease(staged.app, run: run), appVersion(staged.app) == staged.version else {
-        return "The update's Apple signature didn't check out, so it wasn't installed"
-    }
-    return swap(staged.app, app) ? nil : "Couldn't replace souls.house in Applications"
+public enum SwapOutcome: Equatable {
+    case swapped
+    /// Not now; the staged copy is still good.
+    case postponed
+    case failed(String)
 }
 
-/// Waits for a running operation to finish before the companion is restarted
-/// into its new version. An unreadable status means there is no companion at
-/// work to wait for. Gives up after `limit` seconds: operations last minutes at
-/// most, but an unbroken run of them must not keep the old version going.
-public func waitUntilQuiet(limit: TimeInterval = 1800, poll: TimeInterval = 1,
-                           sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
-                           busy: () -> Bool?) {
-    var waited: TimeInterval = 0
-    while busy() == true, waited < limit {
-        sleep(poll)
-        waited += poll
+/// Exchanges the staged app with `app` in one step, so there is always a whole
+/// app at that path; the old one ends up where the staged one was. The staged
+/// copy may have waited a while, so its signature is checked again first. That
+/// can take a minute, so `stillWanted` is asked after it, with only the rename
+/// left to do. Anything but `.swapped` leaves `app` as it was.
+public func swapIn(_ staged: StagedUpdate, for app: String,
+                   run: (String, [String]) -> CLIResult,
+                   stillWanted: () -> Bool,
+                   swap: (String, String) -> Bool = swapPaths) -> SwapOutcome {
+    guard isSignedRelease(staged.app, run: run), appVersion(staged.app) == staged.version else {
+        return .failed("The update's Apple signature didn't check out, so it wasn't installed")
     }
+    guard stillWanted() else { return .postponed }
+    return swap(staged.app, app) ? .swapped : .failed("Couldn't replace souls.house in Applications")
+}
+
+/// Waits for the companion to say that no operation is running, before it is
+/// restarted into its new version. No answer is not a quiet answer. Gives up
+/// after `limit` seconds: operations last minutes at most, but an unbroken run
+/// of them, or a companion that never answers, must not keep the old version
+/// going.
+public func waitUntilQuiet(limit: TimeInterval = 1800,
+                           now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+                           pause: () -> Void = { Thread.sleep(forTimeInterval: 2) },
+                           busy: () -> Bool?) {
+    let start = now()
+    while busy() != false, now() - start < limit { pause() }
 }
 
 public func appVersion(_ app: String) -> String? {

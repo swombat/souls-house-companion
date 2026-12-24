@@ -143,10 +143,11 @@ final class Menu: NSObject, NSMenuDelegate {
     /// The old companion keeps running until it is restarted, so let a
     /// resident's running operation finish first. The menu works meanwhile.
     func restartIntoUpdate() {
+        let paired = !notPaired() // unpaired, it has no operations and no status
         DispatchQueue.global(qos: .utility).async {
-            waitUntilQuiet {
+            if paired { waitUntilQuiet {
                 object(runCLI(companion, ["status", "--json"], timeout: 8).output)?["busy"] as? Bool
-            }
+            } }
             self.coordinator.change({
                 let failed = restartAfterUpdate(job: "gui/\(getuid())/house.souls.companion",
                                                 run: { runCLI($0, $1, timeout: 20) })
@@ -281,10 +282,10 @@ final class Menu: NSObject, NSMenuDelegate {
         inProgress = "Updating souls.house"
         build()
         let app = Bundle.main.bundlePath
-        var failure: String?
-        var postponed = false
+        var outcome = SwapOutcome.postponed
         coordinator.change({
-            if automatic {
+            outcome = swapIn(staged.update, for: app, run: { runCLI($0, $1, timeout: 60) }, stillWanted: {
+                guard automatic else { return true }
                 // The last look: the owner's yes and what is happening here may
                 // both have changed since the status read that led to this.
                 let now = makeSnapshot(status: runCLI(companion, ["status", "--json"], timeout: 8),
@@ -293,20 +294,19 @@ final class Menu: NSObject, NSMenuDelegate {
                 let (wanted, open) = DispatchQueue.main.sync {
                     (self.autoUpdate, self.menuOpen || NSApp.modalWindow != nil || self.pairWindow?.isOpen == true)
                 }
-                guard wanted, mayUpdateNow(now, ownerBusy: open) else {
-                    postponed = true
-                    return true
-                }
-            }
-            failure = swapIn(staged.update, for: app) { runCLI($0, $1, timeout: 60) }
-            return failure == nil
+                return wanted && mayUpdateNow(now, ownerBusy: open)
+            })
+            if case .failed = outcome { return false }
+            return true
         }) { _ in
             DispatchQueue.main.async {
                 if !self.coordinator.busy { self.inProgress = nil }
-                if let failure {
+                switch outcome {
+                case .postponed: break
+                case let .failed(why):
                     self.dropStaged()
-                    self.installNote = failure
-                } else if !postponed {
+                    self.installNote = why
+                case .swapped:
                     self.newVersion = nil
                     self.staged = nil
                     if self.reopen(app, thenDelete: staged.work.path) {

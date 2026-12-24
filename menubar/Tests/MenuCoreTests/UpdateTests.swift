@@ -67,7 +67,7 @@ final class UpdateTests: XCTestCase {
         XCTAssertLessThan(signed!, ran!)
         XCTAssertTrue(calls.contains { $0.contains("identifier \"house.souls.companion\"") })
 
-        XCTAssertNil(swapIn(staged, for: app, run: run, swap: swap))
+        XCTAssertEqual(swapIn(staged, for: app, run: run, stillWanted: { true }, swap: swap), .swapped)
         XCTAssertEqual(appVersion(app), "v0.8.0")
         XCTAssertEqual(appVersion(staged.app), "v0.7.4", "the old app is where the new one was")
     }
@@ -95,29 +95,62 @@ final class UpdateTests: XCTestCase {
     func testAStagedCopyThatChangedIsRefused() throws {
         guard case let .ready(staged) = stage() else { return XCTFail("not staged") }
         fails = "house.souls.menu"
-        XCTAssertNotNil(swapIn(staged, for: app, run: run, swap: swap))
+        assertFailed(swapIn(staged, for: app, run: run, stillWanted: { true }, swap: swap))
         fails = nil
         try makeApp(staged.app, version: "v0.7.9")
-        XCTAssertNotNil(swapIn(staged, for: app, run: run, swap: swap))
+        assertFailed(swapIn(staged, for: app, run: run, stillWanted: { true }, swap: swap))
         XCTAssertEqual(appVersion(app), "v0.7.4")
     }
 
     func testAFailedSwapIsReported() {
         guard case let .ready(staged) = stage() else { return XCTFail("not staged") }
-        XCTAssertNotNil(swapIn(staged, for: app, run: run, swap: { _, _ in false }))
+        assertFailed(swapIn(staged, for: app, run: run, stillWanted: { true }, swap: { _, _ in false }))
         XCTAssertEqual(appVersion(app), "v0.7.4")
     }
 
-    func testTheRestartWaitsForARunningOperation() {
-        var answers: [Bool?] = [true, true, false, true], naps = 0
-        waitUntilQuiet(sleep: { _ in naps += 1 }) { answers.removeFirst() }
-        XCTAssertEqual(naps, 2)
+    func assertFailed(_ outcome: SwapOutcome, line: UInt = #line) {
+        guard case .failed = outcome else { return XCTFail("\(outcome)", line: line) }
+    }
+
+    /// The owner unticks the option during the last signature check.
+    func testAChangeOfMindDuringTheLastCheckStopsTheSwap() {
+        guard case let .ready(staged) = stage() else { return XCTFail("not staged") }
+        var wanted = true
+        let outcome = swapIn(staged, for: app, run: { path, args in
+            if args.contains(where: { $0.contains("house.souls.companion\"") }) { wanted = false }
+            return self.run(path, args)
+        }, stillWanted: { wanted }, swap: swap)
+        XCTAssertEqual(outcome, .postponed)
+        XCTAssertEqual(appVersion(app), "v0.7.4")
+        XCTAssertEqual(swapIn(staged, for: app, run: run, stillWanted: { true }, swap: swap), .swapped,
+                       "the staged copy is still good later")
+    }
+
+    func testALinkInTheZipIsRefused() throws {
+        let outside = dir.appendingPathComponent("outside").path
+        try makeApp(outside + "/souls.house.app", version: "v0.8.0")
+        let outcome = stageUpdate(for: app, current: "v0.7.4", work: work) { path, args in
+            guard path.hasSuffix("ditto") else { return self.run(path, args) }
+            try? FileManager.default.createDirectory(atPath: args[3], withIntermediateDirectories: true)
+            try? FileManager.default.createSymbolicLink(
+                atPath: args[3] + "/souls-house-companion-v0.8.0-darwin-arm64", withDestinationPath: outside)
+            return self.ok()
+        }
+        XCTAssertEqual(outcome, .failed("Couldn't unpack the update"))
+    }
+
+    func testTheRestartWaitsForAnExplicitQuietAnswer() {
+        var answers: [Bool?] = [true, nil, true, false, true], pauses = 0
+        waitUntilQuiet(now: { 0 }, pause: { pauses += 1 }) { answers.removeFirst() }
+        XCTAssertEqual(pauses, 3, "an unreadable status is not a quiet one")
         XCTAssertEqual(answers, [true], "stopped at the first quiet answer")
-        naps = 0
-        waitUntilQuiet(sleep: { _ in naps += 1 }) { nil }
-        XCTAssertEqual(naps, 0, "nothing at work, nothing to wait for")
-        waitUntilQuiet(limit: 10, sleep: { _ in naps += 1 }) { true }
-        XCTAssertEqual(naps, 10, "never waits for good")
+    }
+
+    func testTheRestartGivesUpByTheClock() {
+        // Each look takes 8 seconds, as a status that times out does.
+        var time: TimeInterval = 100, looks = 0
+        waitUntilQuiet(limit: 60, now: { time }, pause: { time += 2 }) { time += 8; looks += 1; return nil }
+        XCTAssertEqual(looks, 7)
     }
 
     #if os(macOS)
