@@ -29,6 +29,8 @@ type updateDeps struct {
 	enforceReleaseHosts bool
 	currentVersion      string
 	defaultInstallDir   func(home string) string
+	releaseAssetName    func(version string) (string, error)
+	downloadAssetName   func(version string) (string, error)
 	installedUnitConfig func(home string) (installedUnitConfig, bool, error)
 	unitRunning         func(context.Context) (bool, error)
 	stopUnit            func(context.Context) error
@@ -46,6 +48,8 @@ func defaultUpdateDeps() updateDeps {
 		enforceReleaseHosts: true,
 		currentVersion:      version,
 		defaultInstallDir:   defaultInstallDir,
+		releaseAssetName:    releaseAssetName,
+		downloadAssetName:   downloadAssetName,
 		installedUnitConfig: installedUnitConfigForHome,
 		unitRunning:         unitRunning,
 		stopUnit:            stopUserUnit,
@@ -76,6 +80,11 @@ type updateCheckResult struct {
 	ReleaseURL      string `json:"release_url,omitempty"`
 }
 
+type updateDownload struct {
+	Version string `json:"version"`
+	Path    string `json:"path"`
+}
+
 func updateCommand(ctx context.Context, home string, args []string, d updateDeps) error {
 	if len(args) > 0 && isHelpFlag(args[0]) {
 		return writeHelp(d.out, "update")
@@ -85,6 +94,7 @@ func updateCommand(ctx context.Context, home string, args []string, d updateDeps
 	checkOnly := flags.Bool("check", false, "check whether a newer release is available without modifying anything")
 	jsonOut := flags.Bool("json", false, "print --check output as JSON")
 	force := flags.Bool("force", false, "allow reinstalling the same version or downgrading")
+	download := flags.String("download", "", "macOS: only download the newer release's zip into this directory")
 	stateDir := flags.String("state-dir", filepath.Join(home, ".local/share/souls-house-companion"), "private state directory")
 	installDir := flags.String("install-dir", "", "directory containing installed binaries")
 	if err := flags.Parse(args); err != nil {
@@ -98,6 +108,9 @@ func updateCommand(ctx context.Context, home string, args []string, d updateDeps
 	}
 	if *jsonOut && !*checkOnly {
 		return newUserError("companion update: --json is only valid with --check", nil)
+	}
+	if *download != "" && (*checkOnly || *force) {
+		return newUserError("companion update: --download can't be combined with --check or --force", nil)
 	}
 	stateDirExplicit := false
 	flags.Visit(func(f *flag.Flag) {
@@ -150,7 +163,11 @@ func updateCommand(ctx context.Context, home string, args []string, d updateDeps
 		return nil
 	}
 
-	assetName, err := releaseAssetName(rel.TagName)
+	nameFor := d.releaseAssetName
+	if *download != "" {
+		nameFor = d.downloadAssetName
+	}
+	assetName, err := nameFor(rel.TagName)
 	if err != nil {
 		return newUserError("companion update: "+err.Error(), err)
 	}
@@ -180,6 +197,16 @@ func updateCommand(ctx context.Context, home string, args []string, d updateDeps
 	wantSHA, err := parseSHA256Sums(sumsData, assetName)
 	if err != nil {
 		return newUserError("companion update: SHA256SUMS does not contain a valid checksum for this platform", err)
+	}
+
+	if *download != "" {
+		// Nothing is installed here: the Mac app checks Apple's signature and
+		// notarisation on what is inside before it replaces itself.
+		path := filepath.Join(*download, assetName)
+		if err := downloadVerifiedFile(ctx, d.httpClient, tarURL, path, wantSHA, maxArchiveBytes, d.enforceReleaseHosts); err != nil {
+			return err
+		}
+		return json.NewEncoder(d.out).Encode(updateDownload{Version: rel.TagName, Path: path})
 	}
 
 	tarPath := filepath.Join(workDir, assetName)

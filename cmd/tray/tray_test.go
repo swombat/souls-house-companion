@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestParseStatus(t *testing.T) {
@@ -242,6 +243,41 @@ func TestWriteIcons(t *testing.T) {
 	for name, m := range map[string]mark{"running": markRunning, "paused": markPaused, "unknown": markUnknown} {
 		if err := os.WriteFile(filepath.Join(dir, name+".png"), renderMark(m), 0o644); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+func TestAutoUpdateChoiceIsOffUntilChosen(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if autoUpdateOn() {
+		t.Fatal("on before anyone chose it")
+	}
+	if err := setAutoUpdate(true); err != nil || !autoUpdateOn() {
+		t.Fatalf("not on after turning it on: %v", err)
+	}
+	for range 2 { // turning it off twice is fine
+		if err := setAutoUpdate(false); err != nil || autoUpdateOn() {
+			t.Fatalf("still on after turning it off: %v", err)
+		}
+	}
+}
+
+func TestAutoUpdateTriesAVersionOncePerInterval(t *testing.T) {
+	var a updateAttempt
+	now := time.Now()
+	if !a.may("v0.8.0", now) || a.may("v0.8.0", now.Add(time.Hour)) {
+		t.Fatal("want one try, then none within the interval")
+	}
+	if !a.may("v0.8.1", now.Add(time.Hour)) || !a.may("v0.8.1", now.Add(time.Hour+updateCheckInterval)) {
+		t.Fatal("a new version, or the next interval, gets its own try")
+	}
+}
+
+func TestQuietNeedsTheCompanionToSaySo(t *testing.T) {
+	const base = `{"paused":false,"enrolled":true`
+	for in, want := range map[string]bool{base + `}`: false, base + `,"busy":true}`: false, base + `,"busy":false}`: true} {
+		if got := parseStatus([]byte(in), nil, true).quiet; got != want {
+			t.Errorf("%s: quiet = %v", in, got)
 		}
 	}
 }

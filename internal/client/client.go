@@ -78,6 +78,9 @@ type Client struct {
 	// OnReady is called once per connection after the house's ready frame is
 	// validated and the ceiling report has been written.
 	OnReady func()
+	// MarkBusy, if set, is called as each operation starts; what it returns is
+	// called once the operation's result has been sent.
+	MarkBusy func() func()
 	// IdleLimit is how long a connection may go without any frame before it
 	// is treated as dead. Action Cable pings every 3 seconds, so silence
 	// means a half-open socket (typically after the Mac slept), and without
@@ -402,6 +405,9 @@ func (c *Client) runOnce(ctx context.Context, state *State, shutdownGrace time.D
 		go func() {
 			defer finishExecute()
 			defer func() { <-c.workerSlots }()
+			if c.MarkBusy != nil {
+				defer c.MarkBusy()()
+			}
 			opctx, stop := context.WithDeadline(ctx, request.Deadline)
 			defer stop()
 			var handlerErr error

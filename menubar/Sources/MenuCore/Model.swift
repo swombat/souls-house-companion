@@ -18,6 +18,8 @@ public struct Snapshot: Equatable {
     /// Whether residents added after pairing can be given what everyone
     /// paired has here. Nil when status can't say (an older companion).
     public var laterResidents: Bool? = nil
+    /// Whether a resident's operation is running right now. Nil when status can't say.
+    public var busy: Bool? = nil
     public var lastAction: String? = nil
     public var companionReachable = false
 
@@ -53,6 +55,7 @@ public func makeSnapshot(status: CLIResult, desktop: CLIResult, clock: DateForma
         }
         s.browserEnabled = st["browser_enabled"] as? Bool
         s.laterResidents = st["later_residents"] as? Bool
+        s.busy = st["busy"] as? Bool
     }
     guard desktop.succeeded, let d = object(desktop.output), let on = d["on"] as? Bool else {
         return s

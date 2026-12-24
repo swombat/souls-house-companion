@@ -44,6 +44,8 @@ final class PairWindow: NSObject, NSWindowDelegate {
         window.contentView = container
     }
 
+    var isOpen: Bool { window.isVisible }
+
     /// Opens at step 1 (or brings an open window forward).
     func show() {
         if !window.isVisible {

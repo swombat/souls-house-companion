@@ -21,8 +21,8 @@ or grants Full Disk Access. Never paste credentials into chat.
 **The usual way:** open the `.dmg` from the release, drag souls.house to
 Applications and open it. After one question it installs the companion
 (configuration only: not enrolled, not started) and opens at login. No
-Terminal, no sudo. This release installs fresh only: on a Mac that already has
-an earlier setup it changes nothing and says so.
+Terminal, no sudo. On a Mac with an
+older release, opening the new app updates the companion and keeps the pairing.
 The rest of this section describes the command-line install in the zip.
 
 Unpack, read this file and run `sh install.sh --accept-preview` as the owner,
@@ -32,6 +32,28 @@ previous binary. `install --user` writes configuration; explicit `resume`
 starts an enrolled service. The GUI domain requires a logged-in GUI user.
 SSH bootstrap failure is reported, not bypassed via the `user/` domain.
 The installed plist can load at the next login.
+
+## Updates
+
+The menu app looks for a new release when it starts, twice a day, and when its
+menu is opened (at most once an hour). A newer one shows as
+**Update available (vX)**; one click installs it. **Install updates
+automatically** does the same without the click. It is off until the owner
+turns it on, and it waits while a resident's operation is running, while a
+timed desktop session is on, and while the owner is using the menu or a
+window. An operation that starts in the few seconds the swap takes is cut off,
+as it is by Pause. A version that failed is tried again at most twice a day.
+
+The companion inside the app downloads the release zip over HTTPS from GitHub
+and checks it against that release's SHA256SUMS. Nothing in it runs or is
+installed until macOS confirms that the app is signed with Swombat Limited's
+Developer ID (team UH4844U2S3) as `house.souls.menu`, unaltered and notarised,
+and that its signed version is the one offered and newer than this one. The two
+apps then change places in one step and the new one opens, updating the
+installed companion as it would after a download by hand. Pairing, permissions
+and the switches stay. If any step before the swap fails, the old app is left
+as it was. A build made by hand is never replaced. v0.7.3 and earlier have no
+updater, so the first version with one must be installed by hand.
 
 ## Pairing and permissions
 

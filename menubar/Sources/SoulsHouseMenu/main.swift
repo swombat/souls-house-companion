@@ -10,6 +10,7 @@ import MenuCore
 let companion = (NSHomeDirectory() as NSString).appendingPathComponent(".local/bin/souls-house-companion")
 // The Computers page on souls.house names this item word for word.
 let holdKey = "runCommandsHold"
+let autoUpdateKey = "installUpdatesAutomatically"
 let accessibilityPane = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
 
 let clock: DateFormatter = {
@@ -93,6 +94,15 @@ final class Menu: NSObject, NSMenuDelegate {
     /// after it lands; until then the old snapshot drives nothing.
     var awaitingRead = false
     var pairWindow: PairWindow?
+    /// The newer release, when there is one.
+    var newVersion: String?
+    var schedule = UpdateSchedule()
+    var menuOpen = false
+    /// Off until the owner turns it on.
+    var autoUpdate: Bool {
+        get { UserDefaults.standard.bool(forKey: autoUpdateKey) }
+        set { UserDefaults.standard.set(newValue, forKey: autoUpdateKey) }
+    }
 
     override init() {
         super.init()
@@ -133,6 +143,7 @@ final class Menu: NSObject, NSMenuDelegate {
 
     // One refresh at a time; a result read before or during a change is dropped.
     func refresh() {
+        checkForUpdate()
         guard !refreshing else { return }
         refreshing = true
         let generation = coordinator.beginObservation()
@@ -146,12 +157,98 @@ final class Menu: NSObject, NSMenuDelegate {
                     self.snapshot = next
                     self.awaitingRead = false
                     self.build()
+                    self.updateAutomatically()
                 }
             }
         }
     }
 
-    func menuWillOpen(_ menu: NSMenu) { refresh() }
+    func menuWillOpen(_ menu: NSMenu) {
+        menuOpen = true
+        checkForUpdate(menuOpened: true)
+        refresh()
+    }
+    func menuDidClose(_ menu: NSMenu) { menuOpen = false }
+
+    /// Asks the companion in this app (whose version is the app's) for a newer
+    /// release. No answer means nothing to offer.
+    func checkForUpdate(menuOpened: Bool = false) {
+        guard inProgress == nil, schedule.shouldCheck(now: Date(), menuOpened: menuOpened) else { return }
+        DispatchQueue.global(qos: .utility).async {
+            let found = availableUpdate(runCLI(install.bundled, ["update", "--check", "--json"], timeout: 70))
+            DispatchQueue.main.async {
+                self.newVersion = found
+                self.build()
+            }
+        }
+    }
+
+    func updateAutomatically() {
+        let ownerBusy = menuOpen || inProgress != nil || hold != nil || awaitingRead
+            || NSApp.modalWindow != nil || pairWindow?.isOpen == true
+        guard autoUpdate, let newVersion, mayUpdateNow(snapshot, ownerBusy: ownerBusy),
+              schedule.shouldAttempt(newVersion, now: Date()) else { return }
+        installUpdate()
+    }
+
+    @objc func toggleAutoUpdate() {
+        autoUpdate.toggle()
+        build()
+    }
+
+    /// Replaces this app with the newest release and reopens it. The new app
+    /// updates the installed companion as it starts; pairing and choices stay.
+    @objc func installUpdate() {
+        guard inProgress == nil else { return }
+        inProgress = "Updating souls.house"
+        installNote = nil
+        build()
+        let app = Bundle.main.bundleURL
+        var outcome = UpdateOutcome.failed("Couldn't make room for the update")
+        var work: URL?
+        coordinator.change({
+            // A private directory on the app's own volume, so the swap is one rename.
+            work = try? FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                                appropriateFor: app, create: true)
+            if let work, let current = appVersion(app.path) {
+                outcome = replaceApp(app.path, current: current, work: work.path) { runCLI($0, $1, timeout: 180) }
+            }
+            if case .replaced = outcome { return true }
+            if let work { try? FileManager.default.removeItem(at: work) }
+            return false
+        }) { _ in
+            DispatchQueue.main.async {
+                if case .replaced = outcome, let work, self.reopen(app.path, thenDelete: work.path) {
+                    NSApp.terminate(nil)
+                    return
+                }
+                if !self.coordinator.busy { self.inProgress = nil }
+                switch outcome {
+                case let .failed(why): self.installNote = why
+                case let .replaced(version, _):
+                    self.newVersion = nil
+                    self.installNote = "\(version) is installed; quit and reopen souls.house to finish"
+                }
+                self.build()
+                self.refresh()
+            }
+        }
+    }
+
+    /// Leaves a small shell behind that waits for this process to quit, opens
+    /// the new app and deletes the old one.
+    func reopen(_ app: String, thenDelete old: String) -> Bool {
+        let shell = Process()
+        shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+        shell.arguments = ["-c", """
+            while kill -0 "$1" 2>/dev/null; do sleep 0.2; done
+            /usr/bin/open "$2" && rm -rf "$3"
+            """, "sh", String(getpid()), app, old]
+        shell.standardInput = FileHandle.nullDevice
+        shell.standardOutput = FileHandle.nullDevice
+        shell.standardError = FileHandle.nullDevice
+        return (try? shell.run()) != nil
+    }
 
     func build() {
         let on: Bool
@@ -261,6 +358,15 @@ final class Menu: NSObject, NSMenuDelegate {
             menu.addItem(disabled(last))
         }
         menu.addItem(.separator())
+        if let newVersion {
+            let update = action("Update available (\(newVersion))", #selector(installUpdate))
+            update.isEnabled = inProgress == nil
+            if inProgress != nil { update.action = nil }
+            menu.addItem(update)
+        }
+        let auto = action("Install updates automatically", #selector(toggleAutoUpdate))
+        auto.state = autoUpdate ? .on : .off
+        menu.addItem(auto)
         let login = LoginItem.current
         let loginItem = action("Open at login", #selector(toggleLoginItem))
         loginItem.state = login == .on ? .on : .off
@@ -450,6 +556,11 @@ final class Menu: NSObject, NSMenuDelegate {
 
     @objc func openAccessibility() { NSWorkspace.shared.open(accessibilityPane) }
     @objc func quit() { NSApp.terminate(nil) }
+}
+
+// For release.yml: does the app at this path pass the check an update must pass?
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--check-release" {
+    exit(isSignedRelease(CommandLine.arguments[2], run: { runCLI($0, $1, timeout: 60) }) ? 0 : 1)
 }
 
 let app = NSApplication.shared

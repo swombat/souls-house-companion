@@ -106,6 +106,16 @@ only **Stop allowing commands**.
   with the house, and remove both `souls-house-companion.service` and
   `souls-house-tray.service` if installed.
 
+### Automatic updates
+
+The tray checks twice a day. **Install updates automatically** in its menu
+installs a new release without a click. It is off until you turn it on, waits
+until no resident's operation is running, and tries a version that failed at
+most twice a day. It does what `update` does: the archive is checked against
+the release's SHA256SUMS over HTTPS (Linux releases carry no separate
+signature), and a service that doesn't start is rolled back. The choice is the
+file `auto-update` in the private state directory.
+
 ## The tray icon
 
 `souls-house-tray` puts the souls.house house mark in your desktop's tray
