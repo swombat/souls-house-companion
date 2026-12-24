@@ -299,6 +299,9 @@ jobs:
           # Gatekeeper assessment applies to the app. spctl rejects a bare Mach-O
           # ("does not seem to be an app"), so the CLI is covered by codesign above.
           spctl -a -vv -t exec "$d/souls.house.app"
+          # The check an installed app makes before replacing itself with this
+          # one. If a release fails it, every Mac would refuse the update.
+          "$d/souls.house.app/Contents/MacOS/SoulsHouseMenu" --check-release "$d/souls.house.app"
           rm -rf verify
           # The app inside the disk image is the one people install.
           mnt=$(mktemp -d)

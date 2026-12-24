@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"runtime"
 )
 
 func defaultInstallDir(home string) string {
@@ -14,6 +15,15 @@ func defaultInstallDir(home string) string {
 
 func releaseAssetName(ver string) (string, error) {
 	return "", errors.New("self-update CLI is currently Linux-only; on macOS, download the signed souls.house app")
+}
+
+// downloadAssetName is the signed zip with the menu app in it. Releases are
+// built for Apple silicon only.
+func downloadAssetName(ver string) (string, error) {
+	if runtime.GOARCH != "arm64" {
+		return "", errors.New("releases are for Apple silicon Macs only")
+	}
+	return "souls-house-companion-" + ver + "-darwin-arm64.zip", nil
 }
 
 func restartTrayUnit(_ context.Context) error { return nil }

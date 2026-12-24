@@ -132,6 +132,7 @@ func TestUpdateCheckAndBadChecksum(t *testing.T) {
 		releaseAPIURL:       srv.URL + "/releases/latest",
 		enforceReleaseHosts: false,
 		currentVersion:      "aae878c",
+		releaseAssetName:    releaseAssetName,
 		defaultInstallDir:   func(string) string { return installDir },
 		unitRunning:         func(context.Context) (bool, error) { return true, nil },
 		stopUnit:            func(context.Context) error { t.Fatal("stopUnit should not be called on bad checksum"); return nil },
@@ -199,6 +200,7 @@ func TestUpgradeFromEngine(t *testing.T) {
 		stopped, started, verified, trayRestarted := 0, 0, 0, 0
 		deps := updateDeps{
 			out:               &bytes.Buffer{},
+			releaseAssetName:  releaseAssetName,
 			defaultInstallDir: func(string) string { return installDir },
 			unitRunning:       func(context.Context) (bool, error) { return true, nil },
 			stopUnit:          func(context.Context) error { stopped++; order = append(order, "stop"); return nil },
@@ -250,6 +252,7 @@ func TestUpgradeFromEngine(t *testing.T) {
 
 		deps := updateDeps{
 			out:               &bytes.Buffer{},
+			releaseAssetName:  releaseAssetName,
 			defaultInstallDir: func(string) string { return installDir },
 			unitRunning: func(context.Context) (bool, error) {
 				t.Fatal("unitRunning should not be needed when paused")
@@ -288,6 +291,7 @@ func TestUpgradeFromEngine(t *testing.T) {
 
 		deps := updateDeps{
 			out:                 &bytes.Buffer{},
+			releaseAssetName:    releaseAssetName,
 			defaultInstallDir:   func(string) string { return installDir },
 			unitRunning:         func(context.Context) (bool, error) { return false, nil },
 			stopUnit:            func(context.Context) error { return nil },
@@ -343,6 +347,7 @@ func TestUpgradeFromEngine(t *testing.T) {
 				stops, starts, verifies := 0, 0, 0
 				deps := updateDeps{
 					out:               &bytes.Buffer{},
+					releaseAssetName:  releaseAssetName,
 					defaultInstallDir: func(string) string { return installDir },
 					unitRunning:       func(context.Context) (bool, error) { return true, nil },
 					stopUnit: func(context.Context) error {
@@ -420,6 +425,7 @@ func TestUpgradeFromEngine(t *testing.T) {
 
 		deps := updateDeps{
 			out:               &bytes.Buffer{},
+			releaseAssetName:  releaseAssetName,
 			defaultInstallDir: func(string) string { return installDir },
 			unitRunning: func(context.Context) (bool, error) {
 				t.Fatal("should not inspect unit while locked")
@@ -459,6 +465,7 @@ func TestUpgradeFromEngine(t *testing.T) {
 		started := false
 		deps := updateDeps{
 			out:               &bytes.Buffer{},
+			releaseAssetName:  releaseAssetName,
 			defaultInstallDir: func(string) string { return filepath.Join(home, ".local", "bin") },
 			installedUnitConfig: func(string) (installedUnitConfig, bool, error) {
 				return installedUnitConfig{binaryPath: customBin, stateDir: customState}, true, nil
@@ -532,6 +539,7 @@ func TestUpgradeFromEngine(t *testing.T) {
 
 		deps := updateDeps{
 			out:               &bytes.Buffer{},
+			releaseAssetName:  releaseAssetName,
 			defaultInstallDir: func(string) string { return installDir },
 			unitRunning:       func(context.Context) (bool, error) { return false, nil },
 			queryBinaryVersion: func(_ context.Context, _ string) (string, error) {
@@ -550,4 +558,63 @@ func TestUpgradeFromEngine(t *testing.T) {
 			t.Fatalf("fresh install companion should be removed on tray failure rollback, got err=%v", statErr)
 		}
 	})
+}
+
+func TestUpdateDownloadOnlyDownloads(t *testing.T) {
+	const ver, asset = "v0.8.0", "app-v0.8.0.zip"
+	content := []byte("signed zip")
+	sum := sha256.Sum256(content)
+	listed := hex.EncodeToString(sum[:])
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/latest":
+			_ = json.NewEncoder(w).Encode(releaseInfo{TagName: ver, Assets: []releaseAsset{
+				{Name: "SHA256SUMS", BrowserDownloadURL: srv.URL + "/SHA256SUMS"},
+				{Name: asset, BrowserDownloadURL: srv.URL + "/" + asset},
+			}})
+		case "/SHA256SUMS":
+			fmt.Fprintf(w, "%s  %s\n", listed, asset)
+		case "/" + asset:
+			_, _ = w.Write(content)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	out := &bytes.Buffer{}
+	// Every hook that could change the installation is left nil: calling one panics.
+	deps := updateDeps{out: out, httpClient: srv.Client(), releaseAPIURL: srv.URL + "/latest", currentVersion: "v0.7.3",
+		downloadAssetName: func(string) (string, error) { return asset, nil }}
+
+	dir := t.TempDir()
+	if err := updateCommand(context.Background(), t.TempDir(), []string{"--download", dir}, deps); err != nil {
+		t.Fatal(err)
+	}
+	var got updateDownload
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil || got.Version != ver || got.Path != filepath.Join(dir, asset) {
+		t.Fatalf("printed %q (%v)", out.String(), err)
+	}
+	if data, err := os.ReadFile(got.Path); err != nil || !bytes.Equal(data, content) {
+		t.Fatalf("downloaded %q, %v", data, err)
+	}
+
+	listed = strings.Repeat("0", 64)
+	bad := t.TempDir()
+	if err := updateCommand(context.Background(), t.TempDir(), []string{"--download", bad}, deps); err == nil {
+		t.Fatal("a wrong checksum was accepted")
+	}
+	if left, _ := os.ReadDir(bad); len(left) != 0 {
+		t.Fatalf("a refused download was left behind: %v", left)
+	}
+
+	out.Reset()
+	deps.currentVersion = ver
+	current := t.TempDir()
+	if err := updateCommand(context.Background(), t.TempDir(), []string{"--download", current}, deps); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := os.ReadDir(current); len(left) != 0 {
+		t.Fatalf("downloaded the version already installed: %v", left)
+	}
 }

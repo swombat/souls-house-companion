@@ -392,6 +392,7 @@ func run(args []string) error {
 				"enrolled": !state.Uninstalled, "ceiling": state.Ceiling,
 				"execute_lifecycle": runner.Lifecycle, "accepted_execute_lifecycle": state.ExecuteLifecycle,
 				"browser_enabled": browser.IsEnabled(*dir), "later_residents": state.LaterResidents,
+				"busy": client.Busy(*dir),
 			}
 			if axtrust.Supported {
 				localStatus["accessibility"] = accessibilityStatus(*dir)
@@ -540,6 +541,7 @@ func serve(dir, unit string) error {
 	}
 	c := client.New(handler)
 	c.Save = func(s client.State) error { return client.Save(dir, s) }
+	c.MarkBusy = func() func() { return client.MarkBusy(dir) }
 	for ctx.Err() == nil {
 		if _, err := os.Lstat(filepath.Join(dir, "paused")); !os.IsNotExist(err) {
 			if err == nil {

@@ -27,6 +27,10 @@ func releaseAssetName(ver string) (string, error) {
 	}
 }
 
+func downloadAssetName(string) (string, error) {
+	return "", errors.New("--download is only for the Mac app")
+}
+
 func restartTrayUnit(ctx context.Context) error {
 	// Use try-restart --no-block as the final step after the companion is
 	// verified: renaming over a running tray binary is safe on Linux (the old

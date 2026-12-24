@@ -336,6 +336,8 @@ binary, and rolls back automatically if the local service fails to start.
 Flags:
   --check              Check whether a newer release is available without changing anything
   --json               Print --check output as JSON
+  --download DIR       macOS: download the newer release's zip into DIR, check it against
+                       SHA256SUMS and print where it is; installs nothing (used by the menu app)
   --force              Allow reinstalling the same version or downgrading
   --install-dir PATH   Directory containing installed binaries (default directory of current binary)
   --state-dir PATH     Private state directory

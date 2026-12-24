@@ -20,6 +20,10 @@ func releaseAssetName(_ string) (string, error) {
 	return "", errors.New("self-update CLI is currently Linux-only; on Windows, run the latest souls.house companion installer")
 }
 
+func downloadAssetName(string) (string, error) {
+	return "", errors.New("--download is only for the Mac app")
+}
+
 func restartTrayUnit(_ context.Context) error { return nil }
 
 func installedUnitConfigForHome(_ string) (installedUnitConfig, bool, error) {
