@@ -18,12 +18,10 @@ import (
 )
 
 const (
-	SwitchFile    = "browser-switch.json"
-	SocketFile    = "chrome.sock"
-	ExtensionDir  = "chrome-extension"
-	HostName      = "house.souls.companion"
-	ExtensionID   = "ajaccdflanpgmplaajclagipabihdhcf"
-	AllowedOrigin = "chrome-extension://" + ExtensionID + "/"
+	SwitchFile   = "browser-switch.json"
+	SocketFile   = "chrome.sock"
+	ExtensionDir = "chrome-extension"
+	HostName     = "house.souls.companion"
 
 	maxSwitchFile = 4 << 10
 )

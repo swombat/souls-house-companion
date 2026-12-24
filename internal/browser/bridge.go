@@ -280,6 +280,8 @@ func (b *Bridge) handleConn(ctx context.Context, conn net.Conn) {
 		pc.closeAll()
 	}()
 
+	// Protocol was checked before registering this profile. The release is
+	// only an update hint for the unpacked copy (including older workers).
 	welcome := map[string]any{
 		"type":                       "welcome",
 		"protocol_version":           1,
@@ -785,14 +787,6 @@ func (b *Bridge) execTabsAllProfiles(ctx context.Context, opID string, stepID in
 }
 
 func (b *Bridge) callProfile(ctx context.Context, pc *profileConn, opID string, stepID int, resident string, step Step, params map[string]any) extResult {
-	if expected := b.expectedVersion(); expected != "" && pc.extensionVersion != expected {
-		return extResult{
-			OK:      false,
-			Error:   "extension_reload_required",
-			Message: "Chrome extension version does not match companion; reload the extension in chrome://extensions",
-		}
-	}
-
 	select {
 	case pc.callSlot <- struct{}{}:
 		defer func() { <-pc.callSlot }()

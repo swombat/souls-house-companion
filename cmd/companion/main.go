@@ -52,7 +52,7 @@ func main() {
 func run(args []string) error {
 	// Chrome Native Messaging invokes the host binary with the calling extension
 	// origin as argv[1] (chrome-extension://<id>/).
-	if len(args) >= 1 && strings.HasPrefix(args[0], "chrome-extension://") {
+	if len(args) >= 1 && browser.ClassifyOrigin(args[0]) != browser.OriginDenied {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return err
@@ -64,6 +64,10 @@ func run(args []string) error {
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 		defer stop()
 		return browser.RunNativeHost(ctx, args[0], stateDir, os.Stdin, os.Stdout)
+	}
+	// A scheme prefix is useful for diagnostics, never for authorization.
+	if len(args) >= 1 && strings.HasPrefix(args[0], "chrome-extension://") {
+		return browser.ErrUnexpectedOrigin
 	}
 	if len(args) == 0 {
 		return newUserError("companion: command required — run 'souls-house-companion --help' for usage", nil)
