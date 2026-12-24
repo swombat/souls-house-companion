@@ -64,12 +64,14 @@ async function debug(tab, verb, check, mutating, work) {
       }
       if (["click","type","press","scroll"].includes(verb)) {
         await send("Emulation.setFocusEmulationEnabled",{enabled:!tab.active});
-        // Chrome holds input to a background tab until it paints. A tiny screencast
-        // keeps it painting, without activating it, until the debugger detaches.
-        if (!tab.active && !state.painting) {
-          await send("Page.startScreencast",{format:"jpeg",quality:1,maxWidth:64,maxHeight:64});
-          state.painting = true;
-        }
+      }
+      // Chrome holds input and screenshots until the tab paints: a background tab,
+      // or for screenshots any tab in a window that other windows cover. A tiny
+      // screencast keeps it painting, without activating it, until the debugger detaches.
+      const paints = verb === "screenshot" || !tab.active && ["click","type","press","scroll"].includes(verb);
+      if (paints && !state.painting) {
+        await send("Page.startScreencast",{format:"jpeg",quality:1,maxWidth:64,maxHeight:64});
+        state.painting = true;
       }
       check();
       return work(send,state);
