@@ -97,7 +97,8 @@ func TestInstallNativeHostAndUnpack(t *testing.T) {
 		if err := json.Unmarshal(raw, &m); err != nil {
 			t.Fatal(err)
 		}
-		if m.Name != HostName || m.Path != binPath || m.Type != "stdio" || !slices.Equal(m.AllowedOrigins, allowedOrigins(StoreExtensionID)) {
+		want := []string{AllowedOrigin, "chrome-extension://kbefeccjdoigfffocalbjhfeenpgdonf/"}
+		if m.Name != HostName || m.Path != binPath || m.Type != "stdio" || !slices.Equal(m.AllowedOrigins, want) {
 			t.Fatalf("unexpected manifest: %+v", m)
 		}
 	}

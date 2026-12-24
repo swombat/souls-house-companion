@@ -38,6 +38,9 @@ func TestAllowedOrigins(t *testing.T) {
 }
 
 func TestClassifyOrigin(t *testing.T) {
+	if ClassifyOrigin("chrome-extension://kbefeccjdoigfffocalbjhfeenpgdonf/") != OriginStore {
+		t.Fatal("Store draft origin not accepted")
+	}
 	if ClassifyOrigin(AllowedOrigin) != OriginUnpacked ||
 		ClassifyOrigin(fixtureStoreOrigin) != OriginDenied {
 		t.Fatal("compiled allowlist should accept unpacked and reject the fixture Store ID")

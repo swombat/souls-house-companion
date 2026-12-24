@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 const unpacked = 'ajaccdflanpgmplaajclagipabihdhcf';
-const store = 'abcdefghijklmnopabcdefghijklmnop';
+const store = 'kbefeccjdoigfffocalbjhfeenpgdonf';
 const event = {addListener() {}};
 
 async function worker(id, saved = {}) {

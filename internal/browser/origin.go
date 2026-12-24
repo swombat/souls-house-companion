@@ -8,7 +8,7 @@ const (
 
 	// StoreExtensionID must only be set in source after review of the
 	// Chrome Web Store draft ID. Empty disables the Store origin.
-	StoreExtensionID = ""
+	StoreExtensionID = "kbefeccjdoigfffocalbjhfeenpgdonf"
 
 	chromeExtensionScheme = "chrome-extension://"
 )
