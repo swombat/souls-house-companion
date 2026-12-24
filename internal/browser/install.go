@@ -60,7 +60,12 @@ func UnpackExtension(stateDir string) (string, error) {
 		if d.IsDir() {
 			return os.MkdirAll(target, 0700)
 		}
-		data, err := fs.ReadFile(extFS, rel)
+		var data []byte
+		if rel == "manifest.json" {
+			data, err = extensionManifestBytes()
+		} else {
+			data, err = fs.ReadFile(extFS, rel)
+		}
 		if err != nil {
 			return err
 		}
@@ -93,6 +98,28 @@ func UnpackExtension(stateDir string) (string, error) {
 		_ = os.RemoveAll(backup)
 	}
 	return dest, nil
+}
+
+// SyncUnpackedExtension refreshes <stateDir>/chrome-extension when it already
+// exists on disk and its manifest version differs from ExpectedExtensionVersion().
+func SyncUnpackedExtension(stateDir string) error {
+	manifestPath := filepath.Join(stateDir, ExtensionDir, "manifest.json")
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	var m struct {
+		Version string            `json:"version"`
+		Icons   map[string]string `json:"icons"`
+	}
+	if err := json.Unmarshal(raw, &m); err == nil && m.Version == ExpectedExtensionVersion() && len(m.Icons) > 0 {
+		return nil
+	}
+	_, err = UnpackExtension(stateDir)
+	return err
 }
 
 // InstallNativeHost unpacks the embedded extension into <stateDir>/chrome-extension

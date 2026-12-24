@@ -28,6 +28,10 @@ import (
 
 var version = "development"
 
+func init() {
+	browser.SetCompanionVersion(version)
+}
+
 const systemctlTimeout = 35 * time.Second
 
 func main() {
@@ -502,6 +506,7 @@ func serve(dir, unit string) error {
 		return nil
 	}
 	browserBridge := &browser.Bridge{StateDir: dir, Paused: pausedCheck}
+	_ = browser.SyncUnpackedExtension(dir)
 	if err := browserBridge.Start(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, "companion: browser bridge unavailable; continuing without Chrome bridge")
 		browserBridge = nil
