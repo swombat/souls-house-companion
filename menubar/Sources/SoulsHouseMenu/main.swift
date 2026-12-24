@@ -192,13 +192,17 @@ final class Menu: NSObject, NSMenuDelegate {
     func menuDidClose(_ menu: NSMenu) { menuOpen = false }
 
     /// Asks the companion in this app (whose version is the app's) for a newer
-    /// release. No answer means nothing to offer.
+    /// release. No answer changes nothing here; it asks again soon.
     func checkForUpdate(menuOpened: Bool = false) {
         guard inProgress == nil, schedule.shouldCheck(now: Date(), menuOpened: menuOpened) else { return }
         DispatchQueue.global(qos: .utility).async {
             let found = availableUpdate(runCLI(install.bundled, ["update", "--check", "--json"], timeout: 70))
             DispatchQueue.main.async {
-                self.newVersion = found
+                switch found {
+                case let .newer(version): self.newVersion = version
+                case .upToDate: self.newVersion = nil
+                case .noAnswer: self.schedule.gotNoAnswer()
+                }
                 self.build()
             }
         }

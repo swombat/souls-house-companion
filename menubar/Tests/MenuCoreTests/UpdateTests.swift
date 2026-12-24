@@ -183,15 +183,15 @@ final class UpdateTests: XCTestCase {
     #endif
 
     func testOnlyANewerReleaseIsOffered() {
-        func check(_ current: String, _ latest: String) -> String? {
+        func check(_ current: String, _ latest: String) -> UpdateCheck {
             availableUpdate(ok("{\"current\":\"\(current)\",\"latest\":\"\(latest)\",\"update_available\":true}"))
         }
-        XCTAssertEqual(check("v0.7.4", "v0.8.0"), "v0.8.0")
-        XCTAssertNil(check("v0.8.0", "v0.8.0"))
-        XCTAssertNil(check("v0.9.0", "v0.8.0"))
-        XCTAssertNil(check("dev-1234567", "v0.8.0"), "a build by hand is left alone")
-        XCTAssertNil(availableUpdate(CLIResult(outcome: .exited(1), output: Data(), truncated: false)))
-        XCTAssertNil(availableUpdate(ok("nonsense")))
+        XCTAssertEqual(check("v0.7.4", "v0.8.0"), .newer("v0.8.0"))
+        XCTAssertEqual(check("v0.8.0", "v0.8.0"), .upToDate)
+        XCTAssertEqual(check("v0.9.0", "v0.8.0"), .upToDate)
+        XCTAssertEqual(check("dev-1234567", "v0.8.0"), .upToDate, "a build by hand is left alone")
+        XCTAssertEqual(availableUpdate(CLIResult(outcome: .exited(1), output: Data(), truncated: false)), .noAnswer)
+        XCTAssertEqual(availableUpdate(ok("nonsense")), .noAnswer)
     }
 
     func testAutomaticUpdatesWaitForAQuietMoment() {
@@ -225,6 +225,10 @@ final class UpdateTests: XCTestCase {
         XCTAssertTrue(s.shouldCheck(now: t + 2 * 3600, menuOpened: true))
         XCTAssertFalse(s.shouldCheck(now: t + 2 * 3600 + 60, menuOpened: true))
         XCTAssertTrue(s.shouldCheck(now: t + 15 * 3600))
+        s.gotNoAnswer()
+        XCTAssertFalse(s.shouldCheck(now: t + 15 * 3600 + 60, menuOpened: true))
+        XCTAssertTrue(s.shouldCheck(now: t + 15 * 3600 + 15 * 60), "no answer is asked again soon")
+        XCTAssertFalse(s.shouldCheck(now: t + 15 * 3600 + 45 * 60), "an answer ends that")
         XCTAssertTrue(s.shouldAttempt("v0.8.0", now: t))
         XCTAssertFalse(s.shouldAttempt("v0.8.0", now: t + 3600), "a failed update isn't downloaded over and over")
         XCTAssertTrue(s.shouldAttempt("v0.8.1", now: t + 3600))

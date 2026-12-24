@@ -30,13 +30,20 @@ public func isSignedRelease(_ path: String, run: (String, [String]) -> CLIResult
                                      inner]).succeeded
 }
 
-/// The newer release in `update --check --json`, or nil: none, no answer, or
-/// this app isn't a release itself (a build by hand is never replaced).
-public func availableUpdate(_ check: CLIResult) -> String? {
+public enum UpdateCheck: Equatable {
+    case newer(String)
+    /// Nothing newer, or this app isn't a release itself (a build by hand is
+    /// never replaced).
+    case upToDate
+    /// Offline, or GitHub wouldn't say: ask again soon.
+    case noAnswer
+}
+
+/// Reads `update --check --json`.
+public func availableUpdate(_ check: CLIResult) -> UpdateCheck {
     guard check.succeeded, let o = object(check.output),
-          let current = o["current"] as? String, let latest = o["latest"] as? String,
-          isUpgrade(from: current, to: latest) else { return nil }
-    return latest
+          let current = o["current"] as? String, let latest = o["latest"] as? String else { return .noAnswer }
+    return isUpgrade(from: current, to: latest) ? .newer(latest) : .upToDate
 }
 
 /// A release that has been downloaded and checked, waiting to be swapped in.
@@ -150,19 +157,24 @@ public struct UpdateSchedule {
     public static let interval: TimeInterval = 12 * 3600
     /// Opening the menu looks again when the last look is older than this.
     public static let onOpen: TimeInterval = 3600
+    /// After a look that got no answer, as at a login before the Wi-Fi is up.
+    public static let retry: TimeInterval = 15 * 60
 
     var lastCheck: Date?
+    var unanswered = false
     var lastAttempt: (version: String, at: Date)?
 
     public init() {}
 
     public mutating func shouldCheck(now: Date, menuOpened: Bool = false) -> Bool {
-        if let lastCheck, abs(now.timeIntervalSince(lastCheck)) < (menuOpened ? Self.onOpen : Self.interval) {
-            return false
-        }
+        let wait = unanswered ? Self.retry : menuOpened ? Self.onOpen : Self.interval
+        if let lastCheck, abs(now.timeIntervalSince(lastCheck)) < wait { return false }
         lastCheck = now
+        unanswered = false
         return true
     }
+
+    public mutating func gotNoAnswer() { unanswered = true }
 
     /// True once per version per interval, so a failing update isn't
     /// downloaded over and over.

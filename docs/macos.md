@@ -36,7 +36,8 @@ The installed plist can load at the next login.
 ## Updates
 
 The menu app looks for a new release when it starts, twice a day, and when its
-menu is opened (at most once an hour). A newer one shows as
+menu is opened (at most once an hour). If it gets no answer, it looks again
+after 15 minutes. A newer one shows as
 **Update available (vX)**; one click installs it. **Install updates
 automatically** does the same without the click. It is off until the owner
 turns it on. The download and its checks happen in the background. Right before

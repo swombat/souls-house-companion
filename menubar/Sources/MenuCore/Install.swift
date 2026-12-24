@@ -259,7 +259,9 @@ public func restartAfterUpdate(job: String, run: (String, [String]) -> CLIResult
     guard run(launchctl, ["kickstart", "-k", job]).succeeded else {
         return "Updated, but couldn't restart the companion; log out and in to finish"
     }
-    for _ in 0..<10 {
+    // launchd holds back a job that last started under 10 seconds ago
+    // (ThrottleInterval), so look for longer than that.
+    for _ in 0..<30 {
         let after = run(launchctl, ["print", job])
         if after.succeeded, let pid = runningPID(after.output), pid != oldPID { return nil }
         Thread.sleep(forTimeInterval: 0.5)
