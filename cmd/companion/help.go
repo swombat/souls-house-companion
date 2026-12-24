@@ -212,7 +212,8 @@ Turning commands on or off stops the service if it is currently running, records
 a policy.apply entry in audit.jsonl, updates the local ceiling's execute flag
 for already-paired residents without changing volume grants, and restarts the
 service only if it was running before. A paused or stopped companion is never
-started.
+started. A resident added later on the Computers page follows the same setting
+while it is the same for every paired resident.
 
 When a per-resident policy already allows some residents and not others,
 'commands on' refuses unless --all is passed, and lists who would be added.
