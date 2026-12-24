@@ -115,6 +115,9 @@ func writeHelp(w io.Writer, topic string) error {
 	case "policy":
 		_, err := fmt.Fprint(w, policyHelpText)
 		return err
+	case "later-residents":
+		_, err := fmt.Fprint(w, laterResidentsHelpText)
+		return err
 	case "enroll":
 		_, err := fmt.Fprint(w, enrollHelpText)
 		return err
@@ -153,6 +156,7 @@ Usage:
 Getting started:
   setup              Guided pairing, service installation, and optional tray setup
   commands on|off    Allow or disallow paired residents running local commands
+  later-residents    Allow or refuse residents added in the house after pairing
   update             Check for or install a newer companion release
   status             Show local pairing, pause state, and ceiling summary (--json for JSON)
   pause              Stop the companion and refuse all remote requests
@@ -212,8 +216,7 @@ Turning commands on or off stops the service if it is currently running, records
 a policy.apply entry in audit.jsonl, updates the local ceiling's execute flag
 for already-paired residents without changing volume grants, and restarts the
 service only if it was running before. A paused or stopped companion is never
-started. A resident added later on the Computers page follows the same setting
-while it is the same for every paired resident.
+started.
 
 When a per-resident policy already allows some residents and not others,
 'commands on' refuses unless --all is passed, and lists who would be added.
@@ -275,6 +278,20 @@ const policyHelpText = `Usage:
   souls-house-companion policy apply --policy FILE [--state-dir PATH]
 
 Inspect or replace the local ceiling policy (pause the service before applying).
+Applying one turns 'later-residents' off: only the residents it lists are allowed.
+`
+
+const laterResidentsHelpText = `Usage: souls-house-companion later-residents <on|off|status> [--state-dir PATH]
+
+Residents you add to this computer on the house's Computers page after pairing
+it aren't in its local ceiling. With this on, they can be given what every
+resident in the ceiling has: commands if all of them have it, and a folder if
+all of them have it, at the lowest access. You still turn each one on for them
+in the house. With it off, this computer refuses them commands and folders.
+
+New pairings start with it on. Computers paired before v0.7.3 start with it
+off, and 'policy apply' turns it off. A running companion picks up a change by
+reconnecting; no pause is needed.
 `
 
 const enrollHelpText = `Usage: souls-house-companion enroll --url URL --request-id ID --policy FILE --token-stdin [--state-dir PATH]

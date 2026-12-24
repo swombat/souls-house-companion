@@ -70,10 +70,15 @@ started). Per-resident `policy show` and `policy apply` remain supported and
 untouched; if some residents already have execute permission and others do not,
 `commands on` refuses unless you pass `--all` and lists who would be added.
 
-A resident added later on the Computers page gets what every paired resident
-has here: commands if all of them have it, and a folder if all of them have it.
-You still turn each one on for them in the house. To refuse one resident
-locally, list them with no folders and `execute` false using `policy apply`.
+Residents you add to this computer in the house after pairing it can be given
+what every paired resident has here, if `later-residents` is on. New pairings
+start with it on; a computer paired before v0.7.3 needs it once:
+
+```sh
+souls-house-companion later-residents on
+```
+
+`policy apply` turns it off again.
 
 If you use `souls-house-tray`, you can also turn commands on from the tray
 menu via a two-step inline confirmation (**Let residents run commands…** →

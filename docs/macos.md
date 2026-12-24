@@ -90,10 +90,8 @@ is always saved **paused** (also across login) and nothing is shared until
 
 - The local ceiling is exactly what this device offered, for each approved
   resident, with `execute` false; the house can only grant within it. A resident
-  the owner adds later on the Computers page gets what every resident in the
-  ceiling has (a folder only if all have it, at the lowest access; commands only
-  if all have them), still narrowed by the house. To refuse one, list them with
-  nothing using `policy apply`. On macOS the **Let residents run commands on this Mac**
+  the owner adds later gets commands and folders only under `later-residents`
+  (below). On macOS the **Let residents run commands on this Mac**
   switch writes that flag (see below).
 - `{"event":"expired"}` or `{"event":"cancelled"}` exits 3. Any other failure is one
   line on stderr, exit 1. SIGINT/SIGTERM while waiting exits 130 and writes
@@ -158,10 +156,21 @@ displays the result. Pairing writes `execute: false` and the menu app has no
 per-resident control, so before v0.4.4 the switch could never allow a command.
 Installing an update changes nothing: a Mac that accepted under an older build
 keeps its stored flags until the switch is turned off and on again. The house's
-per-resident grant still narrows it, a resident added later gets execute only
-while every resident in the ceiling has it, and a narrower ceiling applied with `policy apply` after turning
+per-resident grant still narrows it, a resident not in the local ceiling never
+gains execute, and a narrower ceiling applied with `policy apply` after turning
 it on stays in force until the switch is next turned on. On Linux the lifecycle
 never touches the flag.
+
+**Residents added later.** `later-residents on` lets residents added on the
+Computers page after pairing be given what every resident in the ceiling has: a
+folder only if all have it, at the lowest access, and commands only if all have
+them. The house still turns each on per resident. New pairings start with it
+on. A Mac paired before v0.7.3 starts with it off, and its menu offers **Include
+residents added later…** until it is on. The yes is stored in
+`later-residents.json`, for that enrollment and that list of residents only:
+`policy apply` withdraws it, and any change to the list voids it, so taking
+someone off the list never gives them more. Turning commands on does not turn
+it on.
 
 The menu bar app's **Let residents run commands on this Mac** item does this
 without Terminal. Turning it on asks once, at the Mac, what the contract

@@ -224,6 +224,11 @@ final class Menu: NSObject, NSMenuDelegate {
         menu.addItem(browserItem)
         menu.addItem(action("Add to Chrome…", #selector(addToChrome)))
         menu.addItem(.separator())
+        // Only for a Mac that hasn't said yes yet: paired before the companion
+        // could take on later residents, or given a hand-written policy.
+        if snapshot.laterResidents == false, inProgress == nil {
+            menu.addItem(action("Include residents added later…", #selector(includeLaterResidents)))
+        }
         // Run commands: the Mac's own half of the permission. The house's
         // Run commands switch is per resident; this is the local opt-in that
         // the companion checks before running anything. What is offered is
@@ -361,6 +366,24 @@ final class Menu: NSObject, NSMenuDelegate {
         }
     }
 
+    /// Asked here, at the Mac. It covers folders as well as commands, which
+    /// is why it isn't part of the run-commands question.
+    @objc func includeLaterResidents() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Include residents added after this Mac was paired?"
+        alert.informativeText = """
+            They can then be given what this Mac allows everyone it was paired with: the same \
+            folders, and commands if those are on here. This also covers anyone you add in future.
+
+            You still choose what each resident may do on your Computers page.
+            """
+        alert.addButton(withTitle: "Include them")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        change("Include later residents", ["later-residents", "on"])
+    }
+
     @objc func toggleRunCommands() {
         guard hold == nil else { return }
         let allow = snapshot.executeAccepted != true
@@ -410,8 +433,8 @@ final class Menu: NSObject, NSMenuDelegate {
         let alert = NSAlert()
         alert.messageText = "Let residents run commands on this Mac?"
         alert.informativeText = """
-            Residents you have given Run commands on your Computers page, now or later, \
-            will be able to run commands on this Mac as you, with your user's access.
+            Residents paired to this Mac whom you have given Run commands on your Computers \
+            page will be able to run commands on this Mac as you, with your user's access.
 
             Turning this on replaces any narrower local command settings for the residents \
             paired now; the Computers page still decides who can use that access.

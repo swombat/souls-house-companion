@@ -148,6 +148,8 @@ final class PairWindow: NSObject, NSWindowDelegate {
         }
         views.append(text("Chrome and Mac app control have separate permissions. Pairing doesn't turn either on. Running commands starts off, too.",
                           secondary: true))
+        views.append(text("Residents you add to this Mac later can be given what everyone you choose now has.",
+                          secondary: true))
         var buttons = [button("Cancel", #selector(closeWindow))]
         if volumes == nil { buttons.append(button("Try listing disks again", #selector(retry))) }
         buttons.append(button("Get a pairing code", #selector(getCode), primary: true))

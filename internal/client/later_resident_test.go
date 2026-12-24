@@ -3,8 +3,11 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -14,9 +17,18 @@ import (
 	"github.com/swombat/souls-house-companion/internal/policy"
 )
 
-// A resident added in the house after pairing is reported and served with what
-// the paired residents share, and the saved ceiling stays as it was.
-func TestLaterResidentIsReportedAndServed(t *testing.T) {
+// With the owner's yes, a resident added in the house after pairing is reported
+// and served with what the paired residents share. Without it (every computer
+// that updates from an older version) nothing changes for them, although the
+// house already grants commands and Mira has them. The saved ceiling is never
+// touched.
+func TestLaterResidentNeedsTheOwnersYes(t *testing.T) {
+	for _, yes := range []bool{false, true} {
+		t.Run(fmt.Sprintf("yes=%v", yes), func(t *testing.T) { laterResidentConnection(t, yes) })
+	}
+}
+
+func laterResidentConnection(t *testing.T, yes bool) {
 	disk := []policy.Grant{{Volume: "disk", Access: policy.Write}}
 	house := policy.Policy{Residents: []policy.Resident{
 		{ID: "mira", Volumes: disk}, {ID: "reed", Volumes: []policy.Grant{}, Execute: true},
@@ -60,7 +72,7 @@ func TestLaterResidentIsReportedAndServed(t *testing.T) {
 	tlsClient(c, server)
 	var saved State
 	c.Save = func(s State) error { saved = s; return nil }
-	state := State{URL: server.URL, DeviceID: "device", Credential: "shcd_old", Ceiling: policy.Policy{
+	state := State{URL: server.URL, DeviceID: "device", Credential: "shcd_old", LaterResidents: yes, Ceiling: policy.Policy{
 		Residents: []policy.Resident{{ID: "mira", Execute: true, Volumes: disk}}}}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -69,16 +81,16 @@ func TestLaterResidentIsReportedAndServed(t *testing.T) {
 
 	select {
 	case report := <-reports:
-		if !strings.Contains(report, `{\"id\":\"reed\",\"execute\":true,\"volumes\":[{\"volume\":\"disk\",\"access\":\"write\"}]}`) {
-			t.Errorf("later resident not reported: %s", report)
+		if yes != strings.Contains(report, `{\"id\":\"reed\",\"execute\":true,\"volumes\":[{\"volume\":\"disk\",\"access\":\"write\"}]}`) {
+			t.Errorf("later resident reported = %v: %s", !yes, report)
 		}
 	case <-ctx.Done():
 		t.Fatal("no report")
 	}
 	select {
 	case ceiling := <-served:
-		if !policy.AllowsExecute(ceiling, house, "reed") {
-			t.Error("the handler was given a ceiling without the later resident")
+		if got := policy.AllowsExecute(ceiling, house, "reed"); got != yes {
+			t.Errorf("the handler's ceiling allows the later resident = %v", got)
 		}
 	case <-ctx.Done():
 		t.Fatal("request not served")
@@ -87,5 +99,46 @@ func TestLaterResidentIsReportedAndServed(t *testing.T) {
 	<-done
 	if len(saved.Ceiling.Residents) != 1 {
 		t.Errorf("saved ceiling changed: %+v", saved.Ceiling)
+	}
+}
+
+// Mira can write, Reed can read, and the house grants both write. Taking Reed
+// off the list must not hand him Mira's access as a "later" resident, whoever
+// rewrites state.json, including a companion that predates the yes.
+func TestRemovingAResidentVoidsTheYes(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	grant := func(a policy.Access) []policy.Grant { return []policy.Grant{{Volume: "disk", Access: a}} }
+	mira := policy.Resident{ID: "mira", Volumes: grant(policy.Write)}
+	reed := policy.Resident{ID: "reed", Volumes: grant(policy.Read)}
+	house := policy.Policy{Residents: []policy.Resident{mira, {ID: "reed", Volumes: grant(policy.Write)}}}
+	save := func(device string, residents ...policy.Resident) State {
+		t.Helper()
+		if err := Save(dir, State{DeviceID: device, Ceiling: policy.Policy{Residents: residents}}); err != nil {
+			t.Fatal(err)
+		}
+		state, err := Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	if err := SetLaterResidents(dir, save("device", mira, reed), true); err != nil {
+		t.Fatal(err)
+	}
+	if !save("device", reed, mira).LaterResidents {
+		t.Fatal("the yes didn't last for the same residents")
+	}
+	removed := save("device", mira)
+	if removed.LaterResidents || policy.Allows(removed.ceilingFor(house), house, "reed", "disk", policy.Read) {
+		t.Fatal("removing a resident gave them access")
+	}
+	if save("another-enrollment", mira, reed).LaterResidents {
+		t.Fatal("the yes outlived its enrollment")
+	}
+	if err := os.WriteFile(filepath.Join(dir, LaterResidentsFile), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if save("device", mira, reed).LaterResidents {
+		t.Fatal("a damaged file counted as a yes")
 	}
 }
