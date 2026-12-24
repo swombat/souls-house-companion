@@ -39,10 +39,11 @@ The menu app looks for a new release when it starts, twice a day, and when its
 menu is opened (at most once an hour). A newer one shows as
 **Update available (vX)**; one click installs it. **Install updates
 automatically** does the same without the click. It is off until the owner
-turns it on, and it waits while a resident's operation is running, while a
-timed desktop session is on, and while the owner is using the menu or a
-window. An operation that starts in the few seconds the swap takes is cut off,
-as it is by Pause. A version that failed is tried again at most twice a day.
+turns it on. The download and its checks happen in the background. Right before
+the swap an automatic update looks again: it keeps the checked copy and waits
+while a resident's operation is running, while a timed desktop session is on,
+while the owner is using the menu or a window, and if the owner has turned the
+option off. A version that failed is tried again at most twice a day.
 
 The companion inside the app downloads the release zip over HTTPS from GitHub
 and checks it against that release's SHA256SUMS. Nothing in it runs or is
@@ -50,7 +51,10 @@ installed until macOS confirms that the app is signed with Swombat Limited's
 Developer ID (team UH4844U2S3) as `house.souls.menu`, unaltered and notarised,
 and that its signed version is the one offered and newer than this one. The two
 apps then change places in one step and the new one opens, updating the
-installed companion as it would after a download by hand. Pairing, permissions
+installed companion as it would after a download by hand. The old companion
+keeps running until no operation is (or for 30 minutes at most), and is then
+restarted. An operation that starts in the instant between that last look and
+the restart is cut off, as it is by Pause. Pairing, permissions
 and the switches stay. If any step before the swap fails, the old app is left
 as it was. A build made by hand is never replaced. v0.7.3 and earlier have no
 updater, so the first version with one must be installed by hand.

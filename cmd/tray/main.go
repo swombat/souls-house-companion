@@ -57,12 +57,10 @@ type tray struct {
 	refreshing         bool
 	checkingUpdate     bool
 	update             updateInfo
-	autoUpdate         bool // off until the owner turns it on
-	tried              updateAttempt
 	coord              *coordinator
 	icons              map[mark][]byte
 
-	status, toggle, browserToggle, commandsToggle, commandsConfirm, commandsCancel, updateItem, autoItem, note, about, quit *systray.MenuItem
+	status, toggle, browserToggle, commandsToggle, commandsConfirm, commandsCancel, updateItem, note, about, quit *systray.MenuItem
 }
 
 func onReady() {
@@ -82,8 +80,6 @@ func onReady() {
 	t.commandsCancel.Hide()
 	t.updateItem = systray.AddMenuItem("Update available", "Install the latest souls.house companion release")
 	t.updateItem.Hide()
-	t.autoUpdate = autoUpdateOn()
-	t.autoItem = systray.AddMenuItemCheckbox("Install updates automatically", "Install new souls.house companion releases when no resident is using this computer", t.autoUpdate)
 	t.note = systray.AddMenuItem("", "")
 	t.note.Disable()
 	t.note.Hide()
@@ -119,8 +115,6 @@ func (t *tray) loop() {
 			t.cancelCommandsConfirm()
 		case <-t.updateItem.ClickedCh:
 			t.applyUpdate()
-		case <-t.autoItem.ClickedCh:
-			t.toggleAutoUpdate()
 		case <-t.about.ClickedCh:
 			_ = exec.Command("xdg-open", aboutURL).Start()
 		case <-t.quit.ClickedCh:
@@ -151,25 +145,9 @@ func (t *tray) refresh() {
 				t.confirmingCommands = false
 			}
 		}
-		auto := t.autoUpdate && t.inProgress == "" && !t.confirmingCommands && t.snap.quiet &&
-			t.update.available && t.tried.may(t.update.latest, time.Now())
 		t.mu.Unlock()
 		t.render()
-		if auto {
-			t.applyUpdate()
-		}
 	}()
-}
-
-func (t *tray) toggleAutoUpdate() {
-	t.mu.Lock()
-	defer t.render()
-	defer t.mu.Unlock()
-	if err := setAutoUpdate(!t.autoUpdate); err != nil {
-		t.failed = "Could not change automatic updates"
-		return
-	}
-	t.autoUpdate, t.failed = !t.autoUpdate, ""
 }
 
 func (t *tray) clickCommandsToggle() {
@@ -347,7 +325,7 @@ func (t *tray) render() {
 	t.renderMu.Lock()
 	defer t.renderMu.Unlock()
 	t.mu.Lock()
-	snap, inProgress, failed, confirming, upd, auto := t.snap, t.inProgress, t.failed, t.confirmingCommands, t.update, t.autoUpdate
+	snap, inProgress, failed, confirming, upd := t.snap, t.inProgress, t.failed, t.confirmingCommands, t.update
 	t.mu.Unlock()
 	systray.SetIcon(t.icons[snap.mark()])
 	systray.SetTooltip(snap.tooltip())
@@ -406,11 +384,6 @@ func (t *tray) render() {
 		t.updateItem.Show()
 	} else {
 		t.updateItem.Hide()
-	}
-	if auto {
-		t.autoItem.Check()
-	} else {
-		t.autoItem.Uncheck()
 	}
 	if failed != "" {
 		t.note.SetTitle(failed)

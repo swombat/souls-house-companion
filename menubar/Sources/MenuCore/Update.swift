@@ -39,19 +39,21 @@ public func availableUpdate(_ check: CLIResult) -> String? {
     return latest
 }
 
-public enum UpdateOutcome: Equatable {
-    /// The new app is in place. The old one is in `old`, to delete once this
-    /// process, which is still running from it, has quit.
-    case replaced(version: String, old: String)
+/// A release that has been downloaded and checked, waiting to be swapped in.
+public struct StagedUpdate: Equatable {
+    public let version: String
+    public let app: String
+}
+
+public enum StageOutcome: Equatable {
+    case ready(StagedUpdate)
     case failed(String)
 }
 
-/// Downloads the newest release into `work` (on the same volume as `app`),
-/// checks it and swaps it with `app` in one step, so there is always a whole
-/// app at that path. Any failure leaves `app` as it was.
-public func replaceApp(_ app: String, current: String, work: String,
-                       run: (String, [String]) -> CLIResult,
-                       swap: (String, String) -> Bool = swapPaths) -> UpdateOutcome {
+/// Downloads the newest release into `work` and checks it. Changes nothing
+/// that is installed, and interrupts nothing.
+public func stageUpdate(for app: String, current: String, work: String,
+                        run: (String, [String]) -> CLIResult) -> StageOutcome {
     let download = run(app + "/Contents/MacOS/souls-house-companion", ["update", "--download", work])
     guard download.succeeded, let o = object(download.output),
           let version = o["version"] as? String, let zip = o["path"] as? String else {
@@ -70,8 +72,34 @@ public func replaceApp(_ app: String, current: String, work: String,
     guard appVersion(new) == version, versionOf(new + "/Contents/MacOS/souls-house-companion", run) == version else {
         return .failed("The update isn't the version it says it is, so it wasn't installed")
     }
-    guard swap(new, app) else { return .failed("Couldn't replace souls.house in Applications") }
-    return .replaced(version: version, old: new)
+    return .ready(StagedUpdate(version: version, app: new))
+}
+
+/// Exchanges the staged app with `app` in one step, so there is always a whole
+/// app at that path; the old one ends up where the staged one was. The staged
+/// copy may have waited a while, so its signature is checked again first.
+/// Returns nil on success; any failure leaves `app` as it was.
+public func swapIn(_ staged: StagedUpdate, for app: String,
+                   run: (String, [String]) -> CLIResult,
+                   swap: (String, String) -> Bool = swapPaths) -> String? {
+    guard isSignedRelease(staged.app, run: run), appVersion(staged.app) == staged.version else {
+        return "The update's Apple signature didn't check out, so it wasn't installed"
+    }
+    return swap(staged.app, app) ? nil : "Couldn't replace souls.house in Applications"
+}
+
+/// Waits for a running operation to finish before the companion is restarted
+/// into its new version. An unreadable status means there is no companion at
+/// work to wait for. Gives up after `limit` seconds: operations last minutes at
+/// most, but an unbroken run of them must not keep the old version going.
+public func waitUntilQuiet(limit: TimeInterval = 1800, poll: TimeInterval = 1,
+                           sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
+                           busy: () -> Bool?) {
+    var waited: TimeInterval = 0
+    while busy() == true, waited < limit {
+        sleep(poll)
+        waited += poll
+    }
 }
 
 public func appVersion(_ app: String) -> String? {
@@ -90,11 +118,12 @@ public func swapPaths(_ a: String, _ b: String) -> Bool {
     #endif
 }
 
-/// Whether an automatic update may start now. Installing one restarts the
+/// Whether an automatic update may be swapped in now. That restarts the
 /// companion, so it waits while a resident is doing something on this Mac,
 /// while the owner is in the middle of something here, and for a timed
 /// desktop session to end. Desktop control left on for good doesn't hold it
-/// back: the switch survives the restart.
+/// back: the switch survives the restart. Asked with a fresh snapshot at the
+/// last moment, not when the download started.
 public func mayUpdateNow(_ snapshot: Snapshot, ownerBusy: Bool) -> Bool {
     guard !ownerBusy, snapshot.busy == false else { return false }
     switch snapshot.desktop {

@@ -96,6 +96,9 @@ final class Menu: NSObject, NSMenuDelegate {
     var pairWindow: PairWindow?
     /// The newer release, when there is one.
     var newVersion: String?
+    /// That release, downloaded and checked, with the directory it is in.
+    var staged: (update: StagedUpdate, work: URL)?
+    var staging = false
     var schedule = UpdateSchedule()
     var menuOpen = false
     /// Off until the owner turns it on.
@@ -118,11 +121,7 @@ final class Menu: NSObject, NSMenuDelegate {
                 // Only right after a fresh install; afterwards the owner's choice stands.
                 if let failed = LoginItem.set(true) { notes.append(failed) }
             }
-            if case .updated = outcome,
-               let failed = restartAfterUpdate(job: "gui/\(getuid())/house.souls.companion",
-                                               run: { runCLI($0, $1, timeout: 20) }) {
-                notes.append(failed)
-            }
+            if case .updated = outcome { DispatchQueue.main.async { self.restartIntoUpdate() } }
             if case .failed = outcome {
                 // Do not register native host if companion install failed.
             } else {
@@ -139,6 +138,27 @@ final class Menu: NSObject, NSMenuDelegate {
             }
         }
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.refresh() }
+    }
+
+    /// The old companion keeps running until it is restarted, so let a
+    /// resident's running operation finish first. The menu works meanwhile.
+    func restartIntoUpdate() {
+        DispatchQueue.global(qos: .utility).async {
+            waitUntilQuiet {
+                object(runCLI(companion, ["status", "--json"], timeout: 8).output)?["busy"] as? Bool
+            }
+            self.coordinator.change({
+                let failed = restartAfterUpdate(job: "gui/\(getuid())/house.souls.companion",
+                                                run: { runCLI($0, $1, timeout: 20) })
+                if let failed { DispatchQueue.main.async { self.installNote = failed } }
+                return failed == nil
+            }) { _ in
+                DispatchQueue.main.async {
+                    self.build()
+                    self.refresh()
+                }
+            }
+        }
     }
 
     // One refresh at a time; a result read before or during a change is dropped.
@@ -183,12 +203,22 @@ final class Menu: NSObject, NSMenuDelegate {
         }
     }
 
-    func updateAutomatically() {
-        let ownerBusy = menuOpen || inProgress != nil || hold != nil || awaitingRead
+    /// The owner is in the middle of something here.
+    var ownerBusy: Bool {
+        menuOpen || inProgress != nil || hold != nil || awaitingRead
             || NSApp.modalWindow != nil || pairWindow?.isOpen == true
-        guard autoUpdate, let newVersion, mayUpdateNow(snapshot, ownerBusy: ownerBusy),
-              schedule.shouldAttempt(newVersion, now: Date()) else { return }
-        installUpdate()
+    }
+
+    /// Runs after every status read. Downloading waits for nothing; the swap
+    /// waits for a quiet moment, keeping the checked copy until there is one.
+    func updateAutomatically() {
+        guard autoUpdate, !staging, let newVersion else { return }
+        if let staged, staged.update.version == newVersion {
+            guard mayUpdateNow(snapshot, ownerBusy: ownerBusy) else { return }
+            swapInStaged(automatic: true)
+        } else if schedule.shouldAttempt(newVersion, now: Date()) {
+            stage(automatic: true)
+        }
     }
 
     @objc func toggleAutoUpdate() {
@@ -196,38 +226,94 @@ final class Menu: NSObject, NSMenuDelegate {
         build()
     }
 
-    /// Replaces this app with the newest release and reopens it. The new app
-    /// updates the installed companion as it starts; pairing and choices stay.
+    /// The owner's click on "Update available".
     @objc func installUpdate() {
-        guard inProgress == nil else { return }
-        inProgress = "Updating souls.house"
+        guard inProgress == nil, !staging else { return }
         installNote = nil
+        if let staged, staged.update.version == newVersion {
+            swapInStaged(automatic: false)
+        } else {
+            stage(automatic: false)
+        }
+    }
+
+    /// Downloads and checks the release beside the coordinator, so the rest of
+    /// the menu (Turn off, Pause) keeps working meanwhile.
+    func stage(automatic: Bool) {
+        staging = true
+        dropStaged()
         build()
         let app = Bundle.main.bundleURL
-        var outcome = UpdateOutcome.failed("Couldn't make room for the update")
-        var work: URL?
-        coordinator.change({
+        DispatchQueue.global(qos: .utility).async {
             // A private directory on the app's own volume, so the swap is one rename.
-            work = try? FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask,
-                                                appropriateFor: app, create: true)
+            let work = try? FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                                    appropriateFor: app, create: true)
+            var outcome = StageOutcome.failed("Couldn't make room for the update")
             if let work, let current = appVersion(app.path) {
-                outcome = replaceApp(app.path, current: current, work: work.path) { runCLI($0, $1, timeout: 180) }
+                outcome = stageUpdate(for: app.path, current: current, work: work.path) { runCLI($0, $1, timeout: 180) }
             }
-            if case .replaced = outcome { return true }
-            if let work { try? FileManager.default.removeItem(at: work) }
-            return false
+            DispatchQueue.main.async {
+                self.staging = false
+                switch outcome {
+                case let .ready(update):
+                    self.staged = (update, work!)
+                    self.newVersion = update.version
+                    // An automatic one is swapped in after the next status read.
+                    if !automatic { self.swapInStaged(automatic: false) }
+                case let .failed(why):
+                    if let work { try? FileManager.default.removeItem(at: work) }
+                    self.installNote = why
+                }
+                self.build()
+            }
+        }
+    }
+
+    func dropStaged() {
+        if let staged { try? FileManager.default.removeItem(at: staged.work) }
+        staged = nil
+    }
+
+    /// Replaces this app with the staged release and reopens it. The new app
+    /// updates the installed companion as it starts; pairing and choices stay.
+    func swapInStaged(automatic: Bool) {
+        guard inProgress == nil, let staged else { return }
+        inProgress = "Updating souls.house"
+        build()
+        let app = Bundle.main.bundlePath
+        var failure: String?
+        var postponed = false
+        coordinator.change({
+            if automatic {
+                // The last look: the owner's yes and what is happening here may
+                // both have changed since the status read that led to this.
+                let now = makeSnapshot(status: runCLI(companion, ["status", "--json"], timeout: 8),
+                                       desktop: runCLI(companion, ["desktop", "status", "--json"], timeout: 8),
+                                       clock: clock)
+                let (wanted, open) = DispatchQueue.main.sync {
+                    (self.autoUpdate, self.menuOpen || NSApp.modalWindow != nil || self.pairWindow?.isOpen == true)
+                }
+                guard wanted, mayUpdateNow(now, ownerBusy: open) else {
+                    postponed = true
+                    return true
+                }
+            }
+            failure = swapIn(staged.update, for: app) { runCLI($0, $1, timeout: 60) }
+            return failure == nil
         }) { _ in
             DispatchQueue.main.async {
-                if case .replaced = outcome, let work, self.reopen(app.path, thenDelete: work.path) {
-                    NSApp.terminate(nil)
-                    return
-                }
                 if !self.coordinator.busy { self.inProgress = nil }
-                switch outcome {
-                case let .failed(why): self.installNote = why
-                case let .replaced(version, _):
+                if let failure {
+                    self.dropStaged()
+                    self.installNote = failure
+                } else if !postponed {
                     self.newVersion = nil
-                    self.installNote = "\(version) is installed; quit and reopen souls.house to finish"
+                    self.staged = nil
+                    if self.reopen(app, thenDelete: staged.work.path) {
+                        NSApp.terminate(nil)
+                        return
+                    }
+                    self.installNote = "\(staged.update.version) is installed; quit and reopen souls.house to finish"
                 }
                 self.build()
                 self.refresh()
@@ -359,10 +445,13 @@ final class Menu: NSObject, NSMenuDelegate {
         }
         menu.addItem(.separator())
         if let newVersion {
-            let update = action("Update available (\(newVersion))", #selector(installUpdate))
-            update.isEnabled = inProgress == nil
-            if inProgress != nil { update.action = nil }
-            menu.addItem(update)
+            if staging {
+                menu.addItem(disabled("Downloading \(newVersion)…"))
+            } else if inProgress != nil {
+                menu.addItem(disabled("Update available (\(newVersion))"))
+            } else {
+                menu.addItem(action("Update available (\(newVersion))", #selector(installUpdate)))
+            }
         }
         let auto = action("Install updates automatically", #selector(toggleAutoUpdate))
         auto.state = autoUpdate ? .on : .off

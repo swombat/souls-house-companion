@@ -25,7 +25,6 @@ type snapshot struct {
 	hasResidents    bool
 	commandsAllowed bool
 	browserEnabled  bool
-	quiet           bool // the companion said no resident's operation is running
 }
 
 func (s snapshot) mark() mark {
@@ -104,7 +103,6 @@ func parseStatus(out []byte, err error, active bool) snapshot {
 		Paused         *bool `json:"paused"`
 		Enrolled       *bool `json:"enrolled"`
 		BrowserEnabled bool  `json:"browser_enabled"`
-		Busy           *bool `json:"busy"`
 		Ceiling        struct {
 			Residents []struct {
 				Execute bool `json:"execute"`
@@ -128,7 +126,6 @@ func parseStatus(out []byte, err error, active bool) snapshot {
 		hasResidents:    len(st.Ceiling.Residents) > 0,
 		commandsAllowed: commandsAllowed,
 		browserEnabled:  st.BrowserEnabled,
-		quiet:           st.Busy != nil && !*st.Busy,
 	}
 }
 

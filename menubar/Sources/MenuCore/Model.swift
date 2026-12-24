@@ -37,7 +37,7 @@ func parseDate(_ value: Any?) -> Date? {
     return isoFractional.date(from: s) ?? ISO8601DateFormatter().date(from: s)
 }
 
-func object(_ data: Data) -> [String: Any]? {
+public func object(_ data: Data) -> [String: Any]? {
     (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
 }
 

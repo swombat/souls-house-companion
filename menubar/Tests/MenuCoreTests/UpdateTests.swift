@@ -54,24 +54,25 @@ final class UpdateTests: XCTestCase {
             && (try? fm.moveItem(atPath: aside, toPath: b)) != nil
     }
 
-    func replace() -> UpdateOutcome {
-        replaceApp(app, current: "v0.7.4", work: work, run: run, swap: swap)
-    }
+    func stage() -> StageOutcome { stageUpdate(for: app, current: "v0.7.4", work: work, run: run) }
 
-    func testReplacesTheAppAndKeepsTheOldOneAside() {
-        guard case let .replaced(version, old) = replace() else { return XCTFail("not replaced") }
-        XCTAssertEqual(version, "v0.8.0")
-        XCTAssertEqual(appVersion(app), "v0.8.0")
-        XCTAssertEqual(appVersion(old), "v0.7.4")
+    func testStagesThenSwaps() {
+        guard case let .ready(staged) = stage() else { return XCTFail("not staged") }
+        XCTAssertEqual(staged.version, "v0.8.0")
+        XCTAssertEqual(appVersion(app), "v0.7.4", "staging changes nothing installed")
         // The signature was checked on the new app before anything of it ran.
         let signed = calls.firstIndex { $0.contains("identifier \"house.souls.menu\" and notarized") && $0.contains("--check-notarization") }
         let ran = calls.firstIndex { $0.hasSuffix(" version") }
         XCTAssertNotNil(signed)
         XCTAssertLessThan(signed!, ran!)
         XCTAssertTrue(calls.contains { $0.contains("identifier \"house.souls.companion\"") })
+
+        XCTAssertNil(swapIn(staged, for: app, run: run, swap: swap))
+        XCTAssertEqual(appVersion(app), "v0.8.0")
+        XCTAssertEqual(appVersion(staged.app), "v0.7.4", "the old app is where the new one was")
     }
 
-    func testAnyFailureLeavesTheAppAlone() {
+    func testABadDownloadIsNeverStaged() {
         let breakages: [(String, () -> Void)] = [
             ("download", { self.fails = "update --download" }),
             ("unpacking", { self.fails = "ditto" }),
@@ -86,15 +87,37 @@ final class UpdateTests: XCTestCase {
             fails = nil; downloads = "v0.8.0"; carries = "v0.8.0"; plistSays = "v0.8.0"
             try? FileManager.default.removeItem(atPath: work + "/unpacked")
             breakIt()
-            guard case .failed = replace() else { XCTFail("accepted: \(what)"); return }
-            XCTAssertEqual(appVersion(app), "v0.7.4", what)
+            guard case .failed = stage() else { XCTFail("accepted: \(what)"); return }
         }
     }
 
-    func testAFailedSwapIsReported() {
-        let outcome = replaceApp(app, current: "v0.7.4", work: work, run: run, swap: { _, _ in false })
-        XCTAssertEqual(outcome, .failed("Couldn't replace souls.house in Applications"))
+    /// A staged copy can wait for hours, so it is checked again at the swap.
+    func testAStagedCopyThatChangedIsRefused() throws {
+        guard case let .ready(staged) = stage() else { return XCTFail("not staged") }
+        fails = "house.souls.menu"
+        XCTAssertNotNil(swapIn(staged, for: app, run: run, swap: swap))
+        fails = nil
+        try makeApp(staged.app, version: "v0.7.9")
+        XCTAssertNotNil(swapIn(staged, for: app, run: run, swap: swap))
         XCTAssertEqual(appVersion(app), "v0.7.4")
+    }
+
+    func testAFailedSwapIsReported() {
+        guard case let .ready(staged) = stage() else { return XCTFail("not staged") }
+        XCTAssertNotNil(swapIn(staged, for: app, run: run, swap: { _, _ in false }))
+        XCTAssertEqual(appVersion(app), "v0.7.4")
+    }
+
+    func testTheRestartWaitsForARunningOperation() {
+        var answers: [Bool?] = [true, true, false, true], naps = 0
+        waitUntilQuiet(sleep: { _ in naps += 1 }) { answers.removeFirst() }
+        XCTAssertEqual(naps, 2)
+        XCTAssertEqual(answers, [true], "stopped at the first quiet answer")
+        naps = 0
+        waitUntilQuiet(sleep: { _ in naps += 1 }) { nil }
+        XCTAssertEqual(naps, 0, "nothing at work, nothing to wait for")
+        waitUntilQuiet(limit: 10, sleep: { _ in naps += 1 }) { true }
+        XCTAssertEqual(naps, 10, "never waits for good")
     }
 
     #if os(macOS)
