@@ -15,6 +15,9 @@ public struct Snapshot: Equatable {
     public var executeAccepted: Bool? = nil
     /// Whether the local Chrome browser bridge switch is enabled. Nil when status can't say.
     public var browserEnabled: Bool? = nil
+    /// Whether residents added after pairing can be given what everyone
+    /// paired has here. Nil when status can't say (an older companion).
+    public var laterResidents: Bool? = nil
     public var lastAction: String? = nil
     public var companionReachable = false
 
@@ -49,6 +52,7 @@ public func makeSnapshot(status: CLIResult, desktop: CLIResult, clock: DateForma
             s.executeAccepted = accepted == contract
         }
         s.browserEnabled = st["browser_enabled"] as? Bool
+        s.laterResidents = st["later_residents"] as? Bool
     }
     guard desktop.succeeded, let d = object(desktop.output), let on = d["on"] as? Bool else {
         return s

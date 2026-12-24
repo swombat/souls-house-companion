@@ -1,6 +1,9 @@
 package policy
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 func grant(access Access, execute bool) Policy {
 	return Policy{Residents: []Resident{{ID: "mira", Volumes: []Grant{{Volume: "volume-a", Access: access}}, Execute: execute}}}
@@ -92,5 +95,53 @@ func TestRemoteAllowsBrowser(t *testing.T) {
 	}
 	if LocalCeilingValid(p) == nil {
 		t.Fatal("local ceiling accepted browser=true")
+	}
+}
+
+// Someone added after pairing gets what every listed resident has, never more.
+func TestWithLaterResidents(t *testing.T) {
+	row := func(id string, execute bool, grants ...Grant) Resident {
+		return Resident{ID: id, Execute: execute, Volumes: grants}
+	}
+	disk := func(a Access) Grant { return Grant{Volume: "disk", Access: a} }
+	other := Grant{Volume: "other", Access: Write}
+	house := Policy{Residents: []Resident{row("mira", true, disk(Write)), row("reed", true, disk(Write), other)}}
+
+	for _, tt := range []struct {
+		name              string
+		local             []Resident
+		read, write, exec bool
+	}{
+		{"one resident with everything", []Resident{row("mira", true, disk(Write))}, true, true, true},
+		{"commands off", []Resident{row("mira", false, disk(Write))}, true, true, false},
+		{"lowest access wins", []Resident{row("mira", true, disk(Write)), row("lume", true, disk(Read))}, true, false, true},
+		{"lowest access wins, other order", []Resident{row("lume", true, disk(Read)), row("mira", true, disk(Write))}, true, false, true},
+		{"commands for some only", []Resident{row("mira", true, disk(Write)), row("lume", false, disk(Write))}, true, true, false},
+		{"folder for some only", []Resident{row("mira", true, disk(Write)), row("lume", true)}, false, false, true},
+		{"refused by name", []Resident{row("mira", true, disk(Write)), row("reed", false)}, false, false, false},
+		{"empty ceiling", nil, false, false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			local := Policy{Residents: tt.local}
+			got := WithLaterResidents(local, house)
+			if r := Allows(got, house, "reed", "disk", Read); r != tt.read {
+				t.Errorf("read = %v", r)
+			}
+			if w := Allows(got, house, "reed", "disk", Write); w != tt.write {
+				t.Errorf("write = %v", w)
+			}
+			if e := AllowsExecute(got, house, "reed"); e != tt.exec {
+				t.Errorf("execute = %v", e)
+			}
+			if Allows(got, house, "reed", "other", Read) {
+				t.Error("a folder this computer never offered was allowed")
+			}
+			if !reflect.DeepEqual(local, Policy{Residents: tt.local}) || !reflect.DeepEqual(got.Residents[:len(tt.local)], tt.local) && len(tt.local) > 0 {
+				t.Error("listed residents changed")
+			}
+			if AllowsExecute(got, Policy{Residents: []Resident{row("reed", false)}}, "reed") {
+				t.Error("the house's own grant no longer narrows")
+			}
+		})
 	}
 }

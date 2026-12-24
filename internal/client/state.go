@@ -29,6 +29,9 @@ type State struct {
 	RevokePending    bool          `json:"revoke_pending,omitempty"`
 	Uninstalled      bool          `json:"uninstalled,omitempty"`
 	ExecuteLifecycle string        `json:"execute_lifecycle,omitempty"`
+	// LaterResidents is read by Load from LaterResidentsFile, never from or
+	// into state.json. SetLaterResidents changes it.
+	LaterResidents bool `json:"-"`
 }
 
 func Load(dir string) (State, error) {
@@ -53,6 +56,9 @@ func Load(dir string) (State, error) {
 	if err == nil {
 		err = state.Ceiling.Validate()
 	}
+	if err == nil {
+		state.LaterResidents = laterResidentsAllowed(dir, state)
+	}
 	return state, err
 }
 
@@ -72,6 +78,11 @@ func Save(dir string, state State) error {
 	if err != nil {
 		return err
 	}
+	return writeStateFile(dir, "state.json", data)
+}
+
+// writeStateFile durably replaces one private file in the state directory.
+func writeStateFile(dir, name string, data []byte) error {
 	f, err := os.CreateTemp(dir, ".state-")
 	if err != nil {
 		return err
@@ -86,7 +97,7 @@ func Save(dir string, state State) error {
 	if err != nil {
 		return err
 	}
-	if err = os.Rename(f.Name(), filepath.Join(dir, "state.json")); err != nil {
+	if err = os.Rename(f.Name(), filepath.Join(dir, name)); err != nil {
 		return err
 	}
 	return syncDir(dir)

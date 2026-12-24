@@ -34,12 +34,14 @@ type Resident struct {
 	Browser bool `json:"browser,omitempty"`
 }
 
+const maxResidents = 128
+
 type Policy struct {
 	Residents []Resident `json:"residents"`
 }
 
 func (p Policy) Validate() error {
-	if len(p.Residents) > 128 {
+	if len(p.Residents) > maxResidents {
 		return errors.New("too many residents")
 	}
 	seen := make(map[string]bool)
@@ -88,6 +90,59 @@ func allowsOne(p Policy, resident, volume string, access Access) bool {
 		}
 	}
 	return false
+}
+
+// WithLaterResidents is the ceiling with one row added for each resident the
+// house serves here who isn't in it: someone added after this computer was
+// paired. They get what every resident in the ceiling already has, and no
+// more, so a difference between residents, or one listed with nothing, always
+// resolves to less. The house's own grants still apply on top.
+//
+// It can't tell someone added since from someone the owner took off the list,
+// so callers use it only under client.State.LaterResidents, which the owner
+// turns on here and which any change to the list voids.
+func WithLaterResidents(local, house Policy) Policy {
+	if len(local.Residents) == 0 || local.Validate() != nil || house.Validate() != nil {
+		return local
+	}
+	listed := make(map[string]bool, len(local.Residents))
+	for _, r := range local.Residents {
+		listed[r.ID] = true
+	}
+	shared := sharedByAll(local)
+	out := Policy{Residents: append([]Resident(nil), local.Residents...)}
+	for _, r := range house.Residents {
+		if listed[r.ID] || len(out.Residents) >= maxResidents {
+			continue
+		}
+		out.Residents = append(out.Residents, Resident{ID: r.ID, Volumes: append([]Grant{}, shared.Volumes...), Execute: shared.Execute})
+	}
+	return out
+}
+
+// sharedByAll is what every resident in p has: a volume only if all have it,
+// at the lowest access any of them has, and execute only if all have it.
+func sharedByAll(p Policy) Resident {
+	shared := Resident{Volumes: []Grant{}, Execute: true}
+	for _, r := range p.Residents {
+		shared.Execute = shared.Execute && r.Execute
+	}
+	for _, g := range p.Residents[0].Volumes {
+		access, all := g.Access, true
+		for _, r := range p.Residents {
+			switch {
+			case allowsOne(Policy{Residents: []Resident{r}}, r.ID, g.Volume, Write):
+			case allowsOne(Policy{Residents: []Resident{r}}, r.ID, g.Volume, Read):
+				access = Read
+			default:
+				all = false
+			}
+		}
+		if all {
+			shared.Volumes = append(shared.Volumes, Grant{Volume: g.Volume, Access: access})
+		}
+	}
+	return shared
 }
 
 func AllowsExecute(local, remote Policy, resident string) bool {

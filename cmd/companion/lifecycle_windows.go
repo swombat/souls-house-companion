@@ -77,7 +77,7 @@ func installUnit(_, _ string) error { return nil }
 
 func prepareProtectedPaths(_, dir, _, exe string) ([]string, error) {
 	paths := []string{dir, exe}
-	for _, name := range []string{"state.json", volumes.WindowsFoldersFile, "lock", "paused"} {
+	for _, name := range []string{"state.json", volumes.WindowsFoldersFile, "lock", "paused", client.LaterResidentsFile} {
 		p := filepath.Join(dir, name)
 		if _, err := os.Lstat(p); err == nil {
 			paths = append(paths, p)

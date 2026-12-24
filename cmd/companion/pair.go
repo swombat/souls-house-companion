@@ -34,6 +34,10 @@ type pairDeps struct {
 	sleep             func(context.Context, time.Duration) error
 	human             bool
 	suppressNextSteps bool
+	// laterResidents: the owner said yes, before asking for a code, to
+	// residents added later. A caller that doesn't pass it gets a pairing
+	// for the chosen residents only.
+	laterResidents bool
 }
 
 func newPairDeps() pairDeps {
@@ -107,6 +111,9 @@ func pairCommand(ctx context.Context, dir, base, name string, specs []string, d 
 				fmt.Fprintf(d.out, "Pairing code: %s\n", code)
 				fmt.Fprintf(d.out, "Expires at:   %s\n", expires.UTC().Format("2006-01-02 15:04 UTC"))
 				fmt.Fprintf(d.out, "\nOpen %s in your browser (Settings -> Computers -> Add a computer), enter this code, and approve this computer.\n", computersURL)
+				if d.laterResidents {
+					fmt.Fprintln(d.out, "Residents you add to this computer later can be given what everyone you choose now has (turn off with 'later-residents off').")
+				}
 				fmt.Fprintln(d.out, "Waiting for approval...")
 				return
 			}
@@ -152,6 +159,9 @@ func pairCommand(ctx context.Context, dir, base, name string, specs []string, d 
 		}
 		return &exitError{code: 4, msg: "companion: paired with the house but could not save state: " + err.Error()}
 	}
+	// If the yes can't be written, later residents get nothing here: that is
+	// less than was asked for, not a failed pairing.
+	_ = client.SetLaterResidents(dir, state, d.laterResidents && len(state.Ceiling.Residents) > 0)
 	// The marker is the same deny `pause` writes; state.Paused alone already
 	// keeps serve idle, so a marker that can't be written is not a failure.
 	if marker, err := openNoFollow(filepath.Join(dir, "paused"), os.O_CREATE|os.O_WRONLY, 0600); err == nil {

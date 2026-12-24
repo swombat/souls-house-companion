@@ -72,7 +72,8 @@ type Client struct {
 	Handler Handler
 	// Save is invoked before and after rotation, never just in memory.
 	Save func(State) error
-	// BeforeDelivery checks local pause/mount/policy again after I/O.
+	// BeforeDelivery checks local pause/mount/policy again before and after
+	// I/O, and several times a second while connected.
 	BeforeDelivery func() error
 	// OnReady is called once per connection after the house's ready frame is
 	// validated and the ceiling report has been written.
@@ -334,8 +335,9 @@ func (c *Client) runOnce(ctx context.Context, state *State, shutdownGrace time.D
 			// The accepted contract is the one this connection started with;
 			// accepting or revoking needs the state lock, so it always happens
 			// across a pause and a new connection, which reports again.
-			if frame, err := ceilingReportFrame(identifier, epoch, connectionState.Ceiling, request.Policy,
-				executeLifecycleReport(connectionState.ExecuteLifecycle, connectionState.Ceiling, request.Policy)); err != nil ||
+			ceiling := connectionState.ceilingFor(request.Policy)
+			if frame, err := ceilingReportFrame(identifier, epoch, ceiling, request.Policy,
+				executeLifecycleReport(connectionState.ExecuteLifecycle, ceiling, request.Policy)); err != nil ||
 				conn.Write(ctx, websocket.MessageText, frame) != nil {
 				return ErrTransport
 			}
@@ -403,21 +405,28 @@ func (c *Client) runOnce(ctx context.Context, state *State, shutdownGrace time.D
 			opctx, stop := context.WithDeadline(ctx, request.Deadline)
 			defer stop()
 			var handlerErr error
+			ceiling := connectionState.ceilingFor(request.Policy)
 			if request.InputRequired {
 				authorizer, ok := c.Handler.(InputHandler)
 				if !ok {
 					handlerErr = ErrAuthority
 				} else {
-					handlerErr = authorizer.AuthorizeInput(request, connectionState.Ceiling)
+					handlerErr = authorizer.AuthorizeInput(request, ceiling)
 				}
 				if handlerErr == nil {
 					request.Input, handlerErr = c.input(opctx, connectionState, request)
 				}
 			}
+			// The ticker above notices a local change within a moment; this
+			// keeps an operation from starting inside that moment.
+			if beforeDelivery != nil && beforeDelivery() != nil {
+				cancel()
+				return
+			}
 			var data []byte
 			format := "json"
 			if handlerErr == nil {
-				data, format, handlerErr = c.Handler.Handle(opctx, request, connectionState.Ceiling)
+				data, format, handlerErr = c.Handler.Handle(opctx, request, ceiling)
 			}
 			if opctx.Err() != nil || (beforeDelivery != nil && beforeDelivery() != nil) {
 				return
