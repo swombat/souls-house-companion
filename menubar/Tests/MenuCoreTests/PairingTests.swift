@@ -107,9 +107,11 @@ final class PairingTests: XCTestCase {
 
     func testPairArguments() {
         XCTAssertEqual(pairArguments(url: "https://souls.house", name: "Paulina's MacBook Air",
-                                     choices: [PairChoice(key: "K1", write: false), PairChoice(key: "K2", write: true)]),
+                                     choices: [PairChoice(key: "K1", write: false), PairChoice(key: "K2", write: true)], laterResidents: false),
                        ["pair", "--url", "https://souls.house", "--name", "Paulina's MacBook Air",
                         "--volume", "K1", "--volume", "K2=write"])
+        XCTAssertEqual(pairArguments(url: "u", name: "n", choices: [], laterResidents: true),
+                       ["pair", "--url", "u", "--name", "n", "--later-residents"])
     }
 
     // MARK: JSON lines

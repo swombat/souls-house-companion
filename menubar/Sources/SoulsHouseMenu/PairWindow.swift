@@ -14,6 +14,7 @@ final class PairWindow: NSObject, NSWindowDelegate {
     private let stack = NSStackView()
     private var boxes: [(volume: PairVolume, button: NSButton)] = []
     private let write = NSButton(checkboxWithTitle: "Allow editing on the ticked disks", target: nil, action: nil)
+    private let later = NSButton(checkboxWithTitle: "Include residents I add later", target: nil, action: nil)
     private var run: PairingRun?
     private var stopping = false
     private let contentWidth: CGFloat = 440
@@ -148,8 +149,10 @@ final class PairWindow: NSObject, NSWindowDelegate {
         }
         views.append(text("Chrome and Mac app control have separate permissions. Pairing doesn't turn either on. Running commands starts off, too.",
                           secondary: true))
-        views.append(text("Residents you add to this Mac later can be given what everyone you choose now has.",
-                          secondary: true))
+        later.state = .off // an explicit yes, never a default
+        views += [later,
+                  text("They can then be given what this Mac allows everyone you choose now: the same folders, and commands if you turn those on. You still choose what each one may do on the website.",
+                       secondary: true)]
         var buttons = [button("Cancel", #selector(closeWindow))]
         if volumes == nil { buttons.append(button("Try listing disks again", #selector(retry))) }
         buttons.append(button("Get a pairing code", #selector(getCode), primary: true))
@@ -169,7 +172,8 @@ final class PairWindow: NSObject, NSWindowDelegate {
         let chosen = boxes.filter { $0.button.state == .on }.map {
             PairChoice(key: $0.volume.key, write: write.state == .on)
         }
-        let args = pairArguments(url: houseURL, name: pairDeviceName(Host.current().localizedName), choices: chosen)
+        let args = pairArguments(url: houseURL, name: pairDeviceName(Host.current().localizedName), choices: chosen,
+                                 laterResidents: later.state == .on)
         show(message: "Getting your pairing code…", buttons: [button("Cancel", #selector(cancelRun))])
         stopping = false
         let next = PairingRun(path: companionPath, args: args)

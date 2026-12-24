@@ -13,8 +13,7 @@ import (
 
 // LaterResidentsFile holds the owner's yes, given at this computer, to
 // residents added in the house after pairing getting what every resident in
-// the ceiling has. A new pairing starts with it; nothing else turns it on but
-// the owner. It sits beside state.json, never inside it, so state.json stays
+// the ceiling has. Nothing turns it on but the owner. It sits beside state.json, never inside it, so state.json stays
 // loadable by binaries that predate it.
 const LaterResidentsFile = "later-residents.json"
 
@@ -56,8 +55,9 @@ func laterResidentsAllowed(dir string, state State) bool {
 }
 
 // SetLaterResidents records or withdraws the owner's yes. It needs no state
-// lock: a running service notices the change, drops its connection and starts
-// the next one under the new answer.
+// lock: a running service checks for a change several times a second and before
+// each operation, drops its connection and starts the next one under the new
+// answer.
 func SetLaterResidents(dir string, state State, allow bool) error {
 	path := filepath.Join(dir, LaterResidentsFile)
 	if !allow {

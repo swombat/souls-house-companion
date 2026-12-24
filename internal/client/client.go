@@ -72,7 +72,8 @@ type Client struct {
 	Handler Handler
 	// Save is invoked before and after rotation, never just in memory.
 	Save func(State) error
-	// BeforeDelivery checks local pause/mount/policy again after I/O.
+	// BeforeDelivery checks local pause/mount/policy again before and after
+	// I/O, and several times a second while connected.
 	BeforeDelivery func() error
 	// OnReady is called once per connection after the house's ready frame is
 	// validated and the ceiling report has been written.
@@ -415,6 +416,12 @@ func (c *Client) runOnce(ctx context.Context, state *State, shutdownGrace time.D
 				if handlerErr == nil {
 					request.Input, handlerErr = c.input(opctx, connectionState, request)
 				}
+			}
+			// The ticker above notices a local change within a moment; this
+			// keeps an operation from starting inside that moment.
+			if beforeDelivery != nil && beforeDelivery() != nil {
+				cancel()
+				return
 			}
 			var data []byte
 			format := "json"

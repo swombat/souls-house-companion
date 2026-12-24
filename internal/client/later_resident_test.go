@@ -142,3 +142,101 @@ func TestRemovingAResidentVoidsTheYes(t *testing.T) {
 		t.Fatal("a damaged file counted as a yes")
 	}
 }
+
+// Changing the answer while connected needs no pause: an idle connection drops
+// by itself, the next one reports the new answer, and after a no, nothing sent
+// on the open connection starts.
+func TestLaterResidentsChangeWhileConnected(t *testing.T) {
+	disk := []policy.Grant{{Volume: "disk", Access: policy.Write}}
+	house := policy.Policy{Residents: []policy.Resident{{ID: "mira", Volumes: disk}, {ID: "reed", Volumes: disk}}}
+	reports := make(chan bool, 1)
+	sendRequest := make(chan struct{})
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/companion/session" {
+			json.NewEncoder(w).Encode(map[string]any{"device_id": "device", "device_credential": "shcd_next",
+				"cable_ticket": "synthetic-ticket", "revision": 1, "policy": house})
+			return
+		}
+		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"actioncable-v1-json"}})
+		if err != nil {
+			return
+		}
+		defer ws.CloseNow()
+		ctx, stop := context.WithTimeout(r.Context(), 10*time.Second)
+		defer stop()
+		ws.Read(ctx) // subscribe
+		send := func(request Request) {
+			b, _ := json.Marshal(map[string]any{"message": request})
+			ws.Write(ctx, websocket.MessageText, b)
+		}
+		send(Request{Type: "ready", DeviceID: "device", Epoch: "e", Policy: house})
+		_, raw, err := ws.Read(ctx)
+		if err != nil {
+			return
+		}
+		reports <- strings.Contains(string(raw), "reed")
+		gone := ws.CloseRead(ctx)
+		select {
+		case <-sendRequest:
+			send(Request{Type: "request", ID: "op", DeviceID: "device", Epoch: "e", ResidentID: "reed", Operation: "list",
+				Deadline: time.Now().Add(20 * time.Second), Policy: house})
+			<-gone.Done()
+		case <-gone.Done():
+		}
+	}))
+	defer server.Close()
+
+	dir := filepath.Join(t.TempDir(), "state")
+	state := State{URL: server.URL, DeviceID: "device", Credential: "shcd_old", Ceiling: policy.Policy{
+		Residents: []policy.Resident{{ID: "mira", Volumes: disk}}}}
+	if err := Save(dir, state); err != nil {
+		t.Fatal(err)
+	}
+	c := New(handlerFunc(func(context.Context, Request, policy.Policy) ([]byte, string, error) {
+		t.Error("an operation started after the owner's no")
+		return []byte("{}"), "json", nil
+	}))
+	tlsClient(c, server)
+	c.Save = func(s State) error { return Save(dir, s) }
+	// connect serves one connection the way the service loop does, makes the
+	// change once it has reported, and waits for the connection to end.
+	connect := func(wantReported bool, change func(State)) {
+		t.Helper()
+		state, err := Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		connected := state.LaterResidents
+		c.BeforeDelivery = func() error {
+			if current, err := Load(dir); err != nil || current.LaterResidents != connected {
+				return ErrPaused
+			}
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		done := make(chan struct{})
+		go func() { defer close(done); _ = c.RunOnce(ctx, &state) }()
+		select {
+		case got := <-reports:
+			if got != wantReported {
+				t.Errorf("later resident reported = %v, want %v", got, wantReported)
+			}
+		case <-ctx.Done():
+			t.Fatal("no report")
+		}
+		change(state)
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the connection outlived the change")
+		}
+	}
+	set := func(s State, allow bool) {
+		if err := SetLaterResidents(dir, s, allow); err != nil {
+			t.Error(err)
+		}
+	}
+	connect(false, func(s State) { set(s, true) })
+	connect(true, func(s State) { set(s, false); close(sendRequest) })
+}

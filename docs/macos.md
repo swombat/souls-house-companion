@@ -76,7 +76,7 @@ local opt-in and a house grant.
 
 ### Pair with a code (no grant file)
 
-`souls-house-companion pair --url https://souls.house --name "NAME" [--volume KEY[=write] ...] [--state-dir DIR]`
+`souls-house-companion pair --url https://souls.house --name "NAME" [--volume KEY[=write] ...] [--later-residents] [--state-dir DIR]`
 
 With a companion that supports diskless pairing, omit `--volume` entirely
 to offer no disks. If supplied, KEY is a grantable `key` from `volumes`
@@ -164,9 +164,9 @@ never touches the flag.
 **Residents added later.** `later-residents on` lets residents added on the
 Computers page after pairing be given what every resident in the ceiling has: a
 folder only if all have it, at the lowest access, and commands only if all have
-them. The house still turns each on per resident. New pairings start with it
-on. A Mac paired before v0.7.3 starts with it off, and its menu offers **Include
-residents added later…** until it is on. The yes is stored in
+them. The house still turns each on per resident. It starts off. The
+pairing window has a checkbox for it (`pair --later-residents`), and the menu offers
+**Include residents added later…** until it is on. The yes is stored in
 `later-residents.json`, for that enrollment and that list of residents only:
 `policy apply` withdraws it, and any change to the list voids it, so taking
 someone off the list never gives them more. Turning commands on does not turn

@@ -237,6 +237,7 @@ Flags:
   --url URL            HTTPS house origin (required)
   --name NAME          Computer name shown to the house owner (required)
   --volume SPEC        Volume KEY or KEY=write to offer (repeatable; omit for none)
+  --later-residents    Residents added later can be given what everyone chosen now has
   --human              Print human-readable instructions instead of JSON lines
   --state-dir PATH     Private state directory
 `
@@ -289,8 +290,8 @@ resident in the ceiling has: commands if all of them have it, and a folder if
 all of them have it, at the lowest access. You still turn each one on for them
 in the house. With it off, this computer refuses them commands and folders.
 
-New pairings start with it on. Computers paired before v0.7.3 start with it
-off, and 'policy apply' turns it off. A running companion picks up a change by
+It starts off, unless you ticked it in the Mac app's pairing window or paired
+with --later-residents, and 'policy apply' turns it off. A running companion picks up a change by
 reconnecting; no pause is needed.
 `
 

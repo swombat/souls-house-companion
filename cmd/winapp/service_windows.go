@@ -643,10 +643,6 @@ func (a *appController) runPairingFlow(ctx context.Context, houseURL string) {
 		return
 	}
 	_ = os.Remove(filepath.Join(a.stateDir, pausedMarkerFile))
-	paired := "Paired successfully."
-	if client.SetLaterResidents(a.stateDir, state, true) == nil {
-		paired = "Paired. Residents you add to this computer later can be given what everyone on it has now."
-	}
 
 	a.mu.Lock()
 	a.memPaused = false
@@ -654,7 +650,7 @@ func (a *appController) runPairingFlow(ctx context.Context, houseURL string) {
 	a.stateSaveFailed = false
 	a.pairCode = ""
 	a.pairURL = ""
-	a.pairStatus = paired
+	a.pairStatus = "Paired successfully."
 	a.mu.Unlock()
 	a.stateMu.Unlock()
 	a.reloadDiskState()

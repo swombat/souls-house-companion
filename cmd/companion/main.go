@@ -198,6 +198,7 @@ func run(args []string) error {
 	jsonOutput := flags.Bool("json", false, "machine-readable status")
 	pairName := flags.String("name", "", "pair: name shown to the house owner")
 	pairHuman := flags.Bool("human", false, "pair: print human-readable instructions instead of JSON lines")
+	pairLater := flags.Bool("later-residents", false, "pair: residents added later can be given what everyone chosen now has")
 	var pairVolumes stringList
 	flags.Var(&pairVolumes, "volume", "pair: volume KEY or KEY=write to offer (repeatable)")
 	if err := flags.Parse(args[1:]); err != nil {
@@ -365,6 +366,7 @@ func run(args []string) error {
 		defer stop()
 		deps := newPairDeps()
 		deps.human = *pairHuman
+		deps.laterResidents = *pairLater
 		return pairCommand(ctx, *dir, *base, *pairName, pairVolumes, deps)
 	case "install":
 		if !*user {

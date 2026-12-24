@@ -434,7 +434,8 @@ final class Menu: NSObject, NSMenuDelegate {
         alert.messageText = "Let residents run commands on this Mac?"
         alert.informativeText = """
             Residents paired to this Mac whom you have given Run commands on your Computers \
-            page will be able to run commands on this Mac as you, with your user's access.
+            page will be able to run commands on this Mac as you, with your user's access. \
+            This includes residents added later if you've turned that option on.
 
             Turning this on replaces any narrower local command settings for the residents \
             paired now; the Computers page still decides who can use that access.
