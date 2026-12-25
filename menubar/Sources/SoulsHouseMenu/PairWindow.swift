@@ -14,7 +14,6 @@ final class PairWindow: NSObject, NSWindowDelegate {
     private let stack = NSStackView()
     private var boxes: [(volume: PairVolume, button: NSButton)] = []
     private let write = NSButton(checkboxWithTitle: "Allow editing on the ticked disks", target: nil, action: nil)
-    private let later = NSButton(checkboxWithTitle: "Include residents I add later", target: nil, action: nil)
     private var run: PairingRun?
     private var stopping = false
     private let contentWidth: CGFloat = 440
@@ -145,16 +144,12 @@ final class PairWindow: NSObject, NSWindowDelegate {
             views += boxes.map { $0.button }
             views += [write,
                       text("Residents may then also change, add and delete files there. Without this they can only read. Editing reaches the hidden files that start programs when you log in, so it is as strong as letting them run programs as you. Leave it off unless you need it.",
-                           secondary: true),
-                      text("On the website you choose which residents get disk access, and you can narrow it there.",
                            secondary: true)]
         }
         views.append(text("Chrome and Mac app control have separate permissions. Pairing doesn't turn either on. Running commands starts off, too.",
                           secondary: true))
-        later.state = .off // an explicit yes, never a default
-        views += [later,
-                  text("They can then be given what this Mac allows everyone you choose now: the same folders, and commands if you turn those on. You still choose what each one may do on the website.",
-                       secondary: true)]
+        views.append(text("On the website you choose which residents this Mac is for, and what each may do, disks included. You can add others there later without pairing again.",
+                          secondary: true))
         var buttons = [button("Cancel", #selector(closeWindow))]
         if volumes == nil { buttons.append(button("Try listing disks again", #selector(retry))) }
         buttons.append(button("Get a pairing code", #selector(getCode), primary: true))
@@ -174,8 +169,7 @@ final class PairWindow: NSObject, NSWindowDelegate {
         let chosen = boxes.filter { $0.button.state == .on }.map {
             PairChoice(key: $0.volume.key, write: write.state == .on)
         }
-        let args = pairArguments(url: houseURL, name: pairDeviceName(Host.current().localizedName), choices: chosen,
-                                 laterResidents: later.state == .on)
+        let args = pairArguments(url: houseURL, name: pairDeviceName(Host.current().localizedName), choices: chosen)
         show(message: "Getting your pairing code…", buttons: [button("Cancel", #selector(cancelRun))])
         stopping = false
         let next = PairingRun(path: companionPath, args: args)

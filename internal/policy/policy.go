@@ -96,11 +96,12 @@ func allowsOne(p Policy, resident, volume string, access Access) bool {
 // house serves here who isn't in it: someone added after this computer was
 // paired. They get what every resident in the ceiling already has, and no
 // more, so a difference between residents, or one listed with nothing, always
-// resolves to less. The house's own grants still apply on top.
+// resolves to less, and taking something from one never gives a later one more.
+// The house's own grants still apply on top.
 //
-// It can't tell someone added since from someone the owner took off the list,
-// so callers use it only under client.State.LaterResidents, which the owner
-// turns on here and which any change to the list voids.
+// This widens nothing for a dishonest house: it could already act as any
+// resident in the ceiling. It can't tell someone added since from someone
+// taken off the list, so nothing may shorten the list (see Dropped).
 func WithLaterResidents(local, house Policy) Policy {
 	if len(local.Residents) == 0 || local.Validate() != nil || house.Validate() != nil {
 		return local
@@ -118,6 +119,21 @@ func WithLaterResidents(local, house Policy) Policy {
 		out.Residents = append(out.Residents, Resident{ID: r.ID, Volumes: append([]Grant{}, shared.Volumes...), Execute: shared.Execute})
 	}
 	return out
+}
+
+// Dropped lists the residents in from who are missing from to.
+func Dropped(from, to Policy) []string {
+	kept := make(map[string]bool, len(to.Residents))
+	for _, r := range to.Residents {
+		kept[r.ID] = true
+	}
+	var dropped []string
+	for _, r := range from.Residents {
+		if !kept[r.ID] {
+			dropped = append(dropped, r.ID)
+		}
+	}
+	return dropped
 }
 
 // sharedByAll is what every resident in p has: a volume only if all have it,

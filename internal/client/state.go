@@ -29,9 +29,6 @@ type State struct {
 	RevokePending    bool          `json:"revoke_pending,omitempty"`
 	Uninstalled      bool          `json:"uninstalled,omitempty"`
 	ExecuteLifecycle string        `json:"execute_lifecycle,omitempty"`
-	// LaterResidents is read by Load from LaterResidentsFile, never from or
-	// into state.json. SetLaterResidents changes it.
-	LaterResidents bool `json:"-"`
 }
 
 func Load(dir string) (State, error) {
@@ -55,9 +52,6 @@ func Load(dir string) (State, error) {
 	err = d.Decode(&state)
 	if err == nil {
 		err = state.Ceiling.Validate()
-	}
-	if err == nil {
-		state.LaterResidents = laterResidentsAllowed(dir, state)
 	}
 	return state, err
 }

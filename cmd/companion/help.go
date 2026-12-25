@@ -115,9 +115,6 @@ func writeHelp(w io.Writer, topic string) error {
 	case "policy":
 		_, err := fmt.Fprint(w, policyHelpText)
 		return err
-	case "later-residents":
-		_, err := fmt.Fprint(w, laterResidentsHelpText)
-		return err
 	case "enroll":
 		_, err := fmt.Fprint(w, enrollHelpText)
 		return err
@@ -156,7 +153,6 @@ Usage:
 Getting started:
   setup              Guided pairing, service installation, and optional tray setup
   commands on|off    Allow or disallow paired residents running local commands
-  later-residents    Allow or refuse residents added in the house after pairing
   update             Check for or install a newer companion release
   status             Show local pairing, pause state, and ceiling summary (--json for JSON)
   pause              Stop the companion and refuse all remote requests
@@ -237,7 +233,6 @@ Flags:
   --url URL            HTTPS house origin (required)
   --name NAME          Computer name shown to the house owner (required)
   --volume SPEC        Volume KEY or KEY=write to offer (repeatable; omit for none)
-  --later-residents    Residents added later can be given what everyone chosen now has
   --human              Print human-readable instructions instead of JSON lines
   --state-dir PATH     Private state directory
 `
@@ -279,20 +274,9 @@ const policyHelpText = `Usage:
   souls-house-companion policy apply --policy FILE [--state-dir PATH]
 
 Inspect or replace the local ceiling policy (pause the service before applying).
-Applying one turns 'later-residents' off: only the residents it lists are allowed.
-`
-
-const laterResidentsHelpText = `Usage: souls-house-companion later-residents <on|off|status> [--state-dir PATH]
-
-Residents you add to this computer on the house's Computers page after pairing
-it aren't in its local ceiling. With this on, they can be given what every
-resident in the ceiling has: commands if all of them have it, and a folder if
-all of them have it, at the lowest access. You still turn each one on for them
-in the house. With it off, this computer refuses them commands and folders.
-
-It starts off, unless you ticked it in the Mac app's pairing window or paired
-with --later-residents, and 'policy apply' turns it off. A running companion picks up a change by
-reconnecting; no pause is needed.
+It must list everyone the current one does. To refuse someone here, keep them in
+it with no volumes and execute false. Residents added in the house later can only
+be given what everyone listed has, so refusing one refuses them too.
 `
 
 const enrollHelpText = `Usage: souls-house-companion enroll --url URL --request-id ID --policy FILE --token-stdin [--state-dir PATH]

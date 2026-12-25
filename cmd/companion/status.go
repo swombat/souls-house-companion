@@ -67,8 +67,7 @@ func writeHumanStatus(w io.Writer, state client.State, paused bool, serviceState
 	if _, err := fmt.Fprintf(w, "Volumes: %s\n", volumesSummary); err != nil {
 		return err
 	}
-	_, err := fmt.Fprintln(w, laterResidentsLine(state.LaterResidents))
-	return err
+	return nil
 }
 
 func summarizeCeilingVolumes(p policy.Policy, mounts []volumes.Mount, mountsKnown bool) string {

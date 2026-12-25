@@ -96,10 +96,9 @@ public struct PairChoice: Equatable {
     public init(key: String, write: Bool) { self.key = key; self.write = write }
 }
 
-public func pairArguments(url: String, name: String, choices: [PairChoice], laterResidents: Bool) -> [String] {
+public func pairArguments(url: String, name: String, choices: [PairChoice]) -> [String] {
     var args = ["pair", "--url", url, "--name", name]
     for c in choices { args += ["--volume", c.write ? "\(c.key)=write" : c.key] }
-    if laterResidents { args.append("--later-residents") }
     return args
 }
 

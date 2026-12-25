@@ -338,7 +338,7 @@ func (c *Client) runOnce(ctx context.Context, state *State, shutdownGrace time.D
 			// The accepted contract is the one this connection started with;
 			// accepting or revoking needs the state lock, so it always happens
 			// across a pause and a new connection, which reports again.
-			ceiling := connectionState.ceilingFor(request.Policy)
+			ceiling := policy.WithLaterResidents(connectionState.Ceiling, request.Policy)
 			if frame, err := ceilingReportFrame(identifier, epoch, ceiling, request.Policy,
 				executeLifecycleReport(connectionState.ExecuteLifecycle, ceiling, request.Policy)); err != nil ||
 				conn.Write(ctx, websocket.MessageText, frame) != nil {
@@ -411,7 +411,7 @@ func (c *Client) runOnce(ctx context.Context, state *State, shutdownGrace time.D
 			opctx, stop := context.WithDeadline(ctx, request.Deadline)
 			defer stop()
 			var handlerErr error
-			ceiling := connectionState.ceilingFor(request.Policy)
+			ceiling := policy.WithLaterResidents(connectionState.Ceiling, request.Policy)
 			if request.InputRequired {
 				authorizer, ok := c.Handler.(InputHandler)
 				if !ok {
