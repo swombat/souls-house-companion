@@ -275,8 +275,8 @@ const policyHelpText = `Usage:
 
 Inspect or replace the local ceiling policy (pause the service before applying).
 It must list everyone the current one does. To refuse someone here, keep them in
-it with no volumes and execute false. Residents added in the house later can be
-given what everyone listed with anything has.
+it with no volumes and execute false. Residents added in the house later can only
+be given what everyone listed has, so refusing one refuses them too.
 `
 
 const enrollHelpText = `Usage: souls-house-companion enroll --url URL --request-id ID --policy FILE --token-stdin [--state-dir PATH]

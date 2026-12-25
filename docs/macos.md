@@ -193,7 +193,8 @@ it, at the lowest access, and commands only if all have them. The house still
 turns each on per resident, and there is nothing to turn on here. (v0.7.3 and
 v0.7.4 asked first; a leftover `later-residents.json` is ignored.) To refuse
 someone on this Mac whatever the house grants, list them with no folders and
-`execute` false; that doesn't affect anyone else. `policy apply` refuses a file
+`execute` false. Later residents then get nothing either, unless you list them
+with what they may have. `policy apply` refuses a file
 that leaves out someone already listed, because they would come back as a later
 resident, perhaps with more than they had.
 

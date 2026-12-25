@@ -119,8 +119,7 @@ func TestWithLaterResidents(t *testing.T) {
 		{"commands for some only", []Resident{row("mira", true, disk(Write)), row("lume", false, disk(Write))}, true, true, false},
 		{"folder for some only", []Resident{row("mira", true, disk(Write)), row("lume", true)}, false, false, true},
 		{"refused by name", []Resident{row("mira", true, disk(Write)), row("reed", false)}, false, false, false},
-		{"someone else refused", []Resident{row("lume", false), row("mira", true, disk(Write))}, true, true, true},
-		{"nobody has anything", []Resident{row("mira", false), row("lume", false)}, false, false, false},
+		{"someone else's last folder taken away", []Resident{row("mira", true, disk(Write)), row("lume", false)}, false, false, false},
 		{"empty ceiling", nil, false, false, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
