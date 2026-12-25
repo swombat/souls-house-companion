@@ -103,7 +103,7 @@ local opt-in and a house grant.
 
 ### Pair with a code (no grant file)
 
-`souls-house-companion pair --url https://souls.house --name "NAME" [--volume KEY[=write] ...] [--later-residents] [--state-dir DIR]`
+`souls-house-companion pair --url https://souls.house --name "NAME" [--volume KEY[=write] ...] [--state-dir DIR]`
 
 With a companion that supports diskless pairing, omit `--volume` entirely
 to offer no disks. If supplied, KEY is a grantable `key` from `volumes`
@@ -117,8 +117,7 @@ is always saved **paused** (also across login) and nothing is shared until
 
 - The local ceiling is exactly what this device offered, for each approved
   resident, with `execute` false; the house can only grant within it. A resident
-  the owner adds later gets commands and folders only under `later-residents`
-  (below). On macOS the **Let residents run commands on this Mac**
+  the owner adds later is included too (below). On macOS the **Let residents run commands on this Mac**
   switch writes that flag (see below).
 - `{"event":"expired"}` or `{"event":"cancelled"}` exits 3. Any other failure is one
   line on stderr, exit 1. SIGINT/SIGTERM while waiting exits 130 and writes
@@ -188,16 +187,14 @@ gains execute, and a narrower ceiling applied with `policy apply` after turning
 it on stays in force until the switch is next turned on. On Linux the lifecycle
 never touches the flag.
 
-**Residents added later.** `later-residents on` lets residents added on the
-Computers page after pairing be given what every resident in the ceiling has: a
-folder only if all have it, at the lowest access, and commands only if all have
-them. The house still turns each on per resident. It starts off. The
-pairing window has a checkbox for it (`pair --later-residents`), and the menu offers
-**Include residents added later…** until it is on. The yes is stored in
-`later-residents.json`, for that enrollment and that list of residents only:
-`policy apply` withdraws it, and any change to the list voids it, so taking
-someone off the list never gives them more. Turning commands on does not turn
-it on.
+**Residents added later.** A resident added on the Computers page after pairing
+can be given what every resident in the ceiling has: a folder only if all have
+it, at the lowest access, and commands only if all have them. The house still
+turns each on per resident, and there is nothing to turn on here. (v0.7.3 and
+v0.7.4 asked first; a leftover `later-residents.json` is ignored.) This holds
+after `policy apply` as well, so taking someone off the list doesn't refuse
+them: turn them off on the Computers page, or list them with no folders and
+`execute` false, which leaves later residents with nothing too.
 
 The menu bar app's **Let residents run commands on this Mac** item does this
 without Terminal. Turning it on asks once, at the Mac, what the contract

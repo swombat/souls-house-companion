@@ -731,7 +731,7 @@ func (a *appController) startServiceLoop() {
 			if exe != "" {
 				protected = append(protected, exe)
 			}
-			for _, name := range []string{"state.json", volumes.WindowsFoldersFile, "lock", pausedMarkerFile, client.LaterResidentsFile} {
+			for _, name := range []string{"state.json", volumes.WindowsFoldersFile, "lock", pausedMarkerFile} {
 				p := filepath.Join(a.stateDir, name)
 				if _, err := os.Lstat(p); err == nil {
 					protected = append(protected, p)
@@ -768,7 +768,6 @@ func (a *appController) startServiceLoop() {
 				}
 				continue
 			}
-			connectionLaterResidents := state.LaterResidents
 			c.BeforeDelivery = func() error {
 				a.mu.Lock()
 				localPaused := a.paused || a.memPaused || a.revokePending || a.memRevokePending
@@ -785,9 +784,6 @@ func (a *appController) startServiceLoop() {
 				cur, err := client.Load(a.stateDir)
 				if err != nil || cur.Paused || cur.RevokePending || cur.Uninstalled {
 					return errors.New("locally paused")
-				}
-				if cur.LaterResidents != connectionLaterResidents {
-					return errors.New("local authority changed")
 				}
 				return nil
 			}

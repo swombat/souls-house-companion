@@ -71,14 +71,7 @@ untouched; if some residents already have execute permission and others do not,
 `commands on` refuses unless you pass `--all` and lists who would be added.
 
 Residents you add to this computer in the house after pairing it can be given
-what every paired resident has here, if `later-residents` is on. It starts
-off, unless you paired with `--later-residents`. To turn it on:
-
-```sh
-souls-house-companion later-residents on
-```
-
-`policy apply` turns it off again.
+what every paired resident has here. There is nothing to turn on.
 
 If you use `souls-house-tray`, you can also turn commands on from the tray
 menu via a two-step inline confirmation (**Let residents run commands…** →

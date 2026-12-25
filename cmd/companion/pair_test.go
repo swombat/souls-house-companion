@@ -293,19 +293,3 @@ func TestPairCommandStoppedAsTheHouseApprovesIsPausedToo(t *testing.T) {
 		t.Fatal("no deny marker: it would connect at the next login")
 	}
 }
-
-// Only a caller that asks for it, having told the owner first, pairs with
-// later residents included. An older menu app or script doesn't pass the flag.
-func TestPairIncludesLaterResidentsOnlyWhenAsked(t *testing.T) {
-	for _, asked := range []bool{false, true} {
-		p := newPairHarness(t, "approved")
-		p.deps.laterResidents = asked
-		if err := p.run(context.Background(), "k-data"); err != nil {
-			t.Fatal(err)
-		}
-		state, err := client.Load(p.dir)
-		if err != nil || state.LaterResidents != asked {
-			t.Errorf("asked = %v, included = %v (%v)", asked, state.LaterResidents, err)
-		}
-	}
-}

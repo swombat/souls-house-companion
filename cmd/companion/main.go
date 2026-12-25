@@ -145,13 +145,6 @@ func run(args []string) error {
 		}
 		return browserCommand(home, args[1:])
 	}
-	if args[0] == "later-residents" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return err
-		}
-		return laterResidentsCommand(home, args[1:], os.Stdout)
-	}
 	if args[0] == "folders" {
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -198,7 +191,6 @@ func run(args []string) error {
 	jsonOutput := flags.Bool("json", false, "machine-readable status")
 	pairName := flags.String("name", "", "pair: name shown to the house owner")
 	pairHuman := flags.Bool("human", false, "pair: print human-readable instructions instead of JSON lines")
-	pairLater := flags.Bool("later-residents", false, "pair: residents added later can be given what everyone chosen now has")
 	var pairVolumes stringList
 	flags.Var(&pairVolumes, "volume", "pair: volume KEY or KEY=write to offer (repeatable)")
 	if err := flags.Parse(args[1:]); err != nil {
@@ -366,7 +358,6 @@ func run(args []string) error {
 		defer stop()
 		deps := newPairDeps()
 		deps.human = *pairHuman
-		deps.laterResidents = *pairLater
 		return pairCommand(ctx, *dir, *base, *pairName, pairVolumes, deps)
 	case "install":
 		if !*user {
@@ -391,8 +382,8 @@ func run(args []string) error {
 				"version": version, "device_id": state.DeviceID, "paused": paused,
 				"enrolled": !state.Uninstalled, "ceiling": state.Ceiling,
 				"execute_lifecycle": runner.Lifecycle, "accepted_execute_lifecycle": state.ExecuteLifecycle,
-				"browser_enabled": browser.IsEnabled(*dir), "later_residents": state.LaterResidents,
-				"busy": client.Busy(*dir),
+				"browser_enabled": browser.IsEnabled(*dir),
+				"busy":            client.Busy(*dir),
 			}
 			if axtrust.Supported {
 				localStatus["accessibility"] = accessibilityStatus(*dir)
@@ -426,11 +417,6 @@ func run(args []string) error {
 			return err
 		}
 		if err := recordPolicyAudit(*dir, time.Now()); err != nil {
-			return err
-		}
-		// A hand-written ceiling names exactly who may do what. Withdrawn
-		// first, so a failed save leaves less allowed, never more.
-		if err := client.SetLaterResidents(*dir, state, false); err != nil {
 			return err
 		}
 		return client.Save(*dir, state)
@@ -549,13 +535,6 @@ func serve(dir, unit string) error {
 			}
 			return err
 		}
-		// The one part of the local authority that can change without the
-		// state lock; BeforeDelivery drops the connection when it does.
-		if current, err := client.Load(dir); err != nil {
-			return err
-		} else {
-			state.LaterResidents = current.LaterResidents
-		}
 		// Refuse unsupported mounts/protection before opening any socket.
 		mounts, snap, err := volumes.LoadSystem()
 		if err != nil {
@@ -587,8 +566,7 @@ func serve(dir, unit string) error {
 				return err
 			}
 			current, err := client.Load(dir)
-			if err != nil || current.Paused || current.RevokePending || current.ExecuteLifecycle != state.ExecuteLifecycle || !reflect.DeepEqual(current.Ceiling, state.Ceiling) ||
-				current.LaterResidents != state.LaterResidents {
+			if err != nil || current.Paused || current.RevokePending || current.ExecuteLifecycle != state.ExecuteLifecycle || !reflect.DeepEqual(current.Ceiling, state.Ceiling) {
 				return errors.New("local authority changed")
 			}
 			return nil

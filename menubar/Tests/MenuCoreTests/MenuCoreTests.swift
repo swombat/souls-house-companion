@@ -327,18 +327,6 @@ final class MenuCoreTests: XCTestCase {
         XCTAssertNil(LifecycleHold(stored: "anything else"))
     }
 
-    /// The menu offers to include later residents only on an explicit false.
-    func testLaterResidentsIsUnknownOnAnOlderCompanion() {
-        let clock = DateFormatter()
-        let failed = CLIResult(outcome: .exited(1), output: Data(), truncated: false)
-        func later(_ json: String) -> Bool? {
-            makeSnapshot(status: CLIResult(outcome: .exited(0), output: Data(json.utf8), truncated: false),
-                         desktop: failed, clock: clock).laterResidents
-        }
-        XCTAssertEqual(later(#"{"later_residents":false}"#), false)
-        XCTAssertEqual(later(#"{"later_residents":true}"#), true)
-        XCTAssertNil(later(#"{"paused":false}"#))
-    }
 
     func testSnapshotReadsTheOptInOnlyWhenStatusSaysSo() {
         let clock = DateFormatter()

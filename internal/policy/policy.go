@@ -98,9 +98,11 @@ func allowsOne(p Policy, resident, volume string, access Access) bool {
 // more, so a difference between residents, or one listed with nothing, always
 // resolves to less. The house's own grants still apply on top.
 //
-// It can't tell someone added since from someone the owner took off the list,
-// so callers use it only under client.State.LaterResidents, which the owner
-// turns on here and which any change to the list voids.
+// This widens nothing for a dishonest house: it could already act as any
+// resident in the ceiling, and a later one never has more than the least of
+// them. It can't tell someone added since from someone the owner took off the
+// list: refusing someone here means turning them off in the house, or listing
+// them with nothing.
 func WithLaterResidents(local, house Policy) Policy {
 	if len(local.Residents) == 0 || local.Validate() != nil || house.Validate() != nil {
 		return local
