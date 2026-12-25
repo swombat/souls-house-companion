@@ -95,14 +95,13 @@ func allowsOne(p Policy, resident, volume string, access Access) bool {
 // WithLaterResidents is the ceiling with one row added for each resident the
 // house serves here who isn't in it: someone added after this computer was
 // paired. They get what every resident in the ceiling already has, and no
-// more, so a difference between residents, or one listed with nothing, always
-// resolves to less. The house's own grants still apply on top.
+// more, so a difference between residents always resolves to less. A resident
+// listed with nothing is refused here themselves, and says nothing about the
+// others. The house's own grants still apply on top.
 //
 // This widens nothing for a dishonest house: it could already act as any
-// resident in the ceiling, and a later one never has more than the least of
-// them. It can't tell someone added since from someone the owner took off the
-// list: refusing someone here means turning them off in the house, or listing
-// them with nothing.
+// resident in the ceiling. It can't tell someone added since from someone
+// taken off the list, so nothing may shorten the list (see Dropped).
 func WithLaterResidents(local, house Policy) Policy {
 	if len(local.Residents) == 0 || local.Validate() != nil || house.Validate() != nil {
 		return local
@@ -122,16 +121,41 @@ func WithLaterResidents(local, house Policy) Policy {
 	return out
 }
 
-// sharedByAll is what every resident in p has: a volume only if all have it,
-// at the lowest access any of them has, and execute only if all have it.
+// Dropped lists the residents in from who are missing from to.
+func Dropped(from, to Policy) []string {
+	kept := make(map[string]bool, len(to.Residents))
+	for _, r := range to.Residents {
+		kept[r.ID] = true
+	}
+	var dropped []string
+	for _, r := range from.Residents {
+		if !kept[r.ID] {
+			dropped = append(dropped, r.ID)
+		}
+	}
+	return dropped
+}
+
+// sharedByAll is what every resident in p who has anything has: a volume only
+// if all have it, at the lowest access any of them has, and execute only if
+// all have it.
 func sharedByAll(p Policy) Resident {
-	shared := Resident{Volumes: []Grant{}, Execute: true}
+	var given []Resident
 	for _, r := range p.Residents {
+		if r.Execute || len(r.Volumes) > 0 {
+			given = append(given, r)
+		}
+	}
+	shared := Resident{Volumes: []Grant{}, Execute: len(given) > 0}
+	if len(given) == 0 {
+		return shared
+	}
+	for _, r := range given {
 		shared.Execute = shared.Execute && r.Execute
 	}
-	for _, g := range p.Residents[0].Volumes {
+	for _, g := range given[0].Volumes {
 		access, all := g.Access, true
-		for _, r := range p.Residents {
+		for _, r := range given {
 			switch {
 			case allowsOne(Policy{Residents: []Resident{r}}, r.ID, g.Volume, Write):
 			case allowsOne(Policy{Residents: []Resident{r}}, r.ID, g.Volume, Read):

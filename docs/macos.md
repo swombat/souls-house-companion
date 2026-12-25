@@ -191,10 +191,11 @@ never touches the flag.
 can be given what every resident in the ceiling has: a folder only if all have
 it, at the lowest access, and commands only if all have them. The house still
 turns each on per resident, and there is nothing to turn on here. (v0.7.3 and
-v0.7.4 asked first; a leftover `later-residents.json` is ignored.) This holds
-after `policy apply` as well, so taking someone off the list doesn't refuse
-them: turn them off on the Computers page, or list them with no folders and
-`execute` false, which leaves later residents with nothing too.
+v0.7.4 asked first; a leftover `later-residents.json` is ignored.) To refuse
+someone on this Mac whatever the house grants, list them with no folders and
+`execute` false; that doesn't affect anyone else. `policy apply` refuses a file
+that leaves out someone already listed, because they would come back as a later
+resident, perhaps with more than they had.
 
 The menu bar app's **Let residents run commands on this Mac** item does this
 without Terminal. Turning it on asks once, at the Mac, what the contract

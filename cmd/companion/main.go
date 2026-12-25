@@ -412,10 +412,16 @@ func run(args []string) error {
 		if *policyFile == "" {
 			return newUserError("companion policy apply: --policy FILE is required", nil)
 		}
-		state.Ceiling, err = loadPolicy(*policyFile)
+		next, err := loadPolicy(*policyFile)
 		if err != nil {
 			return err
 		}
+		// Someone left off the list would come back as a resident added later,
+		// perhaps with more than they had, so who is refused has to be written.
+		if dropped := policy.Dropped(state.Ceiling, next); len(dropped) > 0 {
+			return newUserError(fmt.Sprintf("companion policy apply: the file leaves out %s, already listed on this computer; nothing was changed. To refuse a resident, keep them in the file with \"volumes\": [] and \"execute\": false", strings.Join(dropped, ", ")), nil)
+		}
+		state.Ceiling = next
 		if err := recordPolicyAudit(*dir, time.Now()); err != nil {
 			return err
 		}
