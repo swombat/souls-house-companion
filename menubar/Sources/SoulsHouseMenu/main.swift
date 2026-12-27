@@ -530,34 +530,36 @@ final class Menu: NSObject, NSMenuDelegate {
     }
 
     @objc func addToChrome() {
-        let fallbackDir = (home as NSString).appendingPathComponent(".local/share/souls-house-companion/chrome-extension")
         DispatchQueue.global(qos: .userInitiated).async {
-            var extDir = fallbackDir
             let res = runCLI(companion, ["browser", "install-host"], timeout: 10)
-            if res.succeeded,
-               let obj = (try? JSONSerialization.jsonObject(with: res.output)) as? [String: Any],
-               let dir = obj["extension_dir"] as? String, !dir.isEmpty {
-                extDir = dir
-            }
             DispatchQueue.main.async {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(extDir, forType: .string)
-                NSWorkspace.shared.selectFile(extDir, inFileViewerRootedAtPath: "")
-                NSApp.activate(ignoringOtherApps: true)
-                let alert = NSAlert()
-                alert.messageText = "Add souls.house to Chrome"
-                alert.informativeText = """
-                    The extension folder is selected in Finder and its path has been copied to your clipboard:
-                    \(extDir)
-
-                    1. Open chrome://extensions in Chrome and turn on Developer mode (top right)
-                    2. Drag the chrome-extension folder from Finder onto the chrome://extensions page
-                    3. Or click "Load unpacked", press ⌘⇧G, and paste the copied path
-                    """
-                alert.addButton(withTitle: "Done")
-                alert.runModal()
+                guard res.succeeded else {
+                    self.chromeSetupError("Companion couldn’t register with Chrome. Quit and reopen Companion, then try again.")
+                    return
+                }
+                let listing = URL(string: "https://chromewebstore.google.com/detail/kbefeccjdoigfffocalbjhfeenpgdonf")!
+                let workspace = NSWorkspace.shared
+                guard let chrome = workspace.urlForApplication(withBundleIdentifier: "com.google.Chrome") else {
+                    self.chromeSetupError("Install Google Chrome, then choose Add to Chrome… again.")
+                    return
+                }
+                workspace.open([listing], withApplicationAt: chrome, configuration: .init()) { _, error in
+                    if error != nil {
+                        DispatchQueue.main.async {
+                            self.chromeSetupError("Open this address in Google Chrome:\n\(listing.absoluteString)")
+                        }
+                    }
+                }
             }
         }
+    }
+
+    private func chromeSetupError(_ message: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Couldn’t open the Chrome Web Store"
+        alert.informativeText = message
+        alert.runModal()
     }
 
     @objc func toggleRunCommands() {
