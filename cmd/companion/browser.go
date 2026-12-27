@@ -44,7 +44,7 @@ func browserCommand(home string, args []string) error {
 		if _, err := os.Stat(filepath.Join(extDir, "manifest.json")); err != nil {
 			installBrowserHostBestEffort(home, *dir, *binary)
 		}
-		fmt.Fprintf(os.Stdout, "Chrome browser control is ON.\nExtension folder: %s\nTo load in Chrome: open chrome://extensions, turn on Developer mode, click \"Load unpacked\", and select that folder.\n", extDir)
+		fmt.Fprintf(os.Stdout, "Chrome browser control is ON.\nInstall the extension from the Chrome Web Store: https://chromewebstore.google.com/detail/%s\n", browser.StoreExtensionID)
 		return nil
 	case "off":
 		if _, err := browser.SetEnabled(*dir, false, time.Now()); err != nil {
