@@ -86,12 +86,18 @@ final class MenuCoreTests: XCTestCase {
     final class FakeCompanion {
         var paused: Bool?
         var accepted = ""
+        /// Each listed resident's own permission, as `ceiling.residents`.
+        var residents: [Bool]
         let contract = "darwin-process-group-preview-v1"
         var failPause = false, failChange = false, failResume = false, failStatusAfterChange = false, failStatus = false
         var calls: [[String]] = []
         private var changed = false
 
-        init(paused: Bool?, accepted: String = "") { self.paused = paused; self.accepted = accepted }
+        init(paused: Bool?, accepted: String = "", residents: [Bool]? = nil) {
+            self.paused = paused
+            self.accepted = accepted
+            self.residents = residents ?? [!accepted.isEmpty, !accepted.isEmpty]
+        }
 
         func result(_ ok: Bool, _ json: [String: Any]? = nil) -> CLIResult {
             let data = json.flatMap { try? JSONSerialization.data(withJSONObject: $0) } ?? Data()
@@ -103,7 +109,8 @@ final class MenuCoreTests: XCTestCase {
             switch args.first {
             case "status":
                 if failStatus || (changed && failStatusAfterChange) { return result(false) }
-                var st: [String: Any] = ["execute_lifecycle": contract, "accepted_execute_lifecycle": accepted]
+                var st: [String: Any] = ["execute_lifecycle": contract, "accepted_execute_lifecycle": accepted,
+                                         "ceiling": ["residents": residents.map { ["id": "r", "execute": $0] }]]
                 if let paused { st["paused"] = paused }
                 return result(true, st)
             case "pause":
@@ -116,6 +123,7 @@ final class MenuCoreTests: XCTestCase {
                 changed = true
                 if failChange { return result(false) }
                 accepted = args.contains("--revoke") ? "" : args[2]
+                if args.contains("--paired-residents") { residents = residents.map { _ in !accepted.isEmpty } }
                 return result(true)
             default:
                 return result(false)
@@ -209,7 +217,7 @@ final class MenuCoreTests: XCTestCase {
     }
 
     func testHeldRevokeOffersOnlyTheRetryNeverResume() {
-        let items = lifecycleMenuItems(executeAccepted: true, paused: true, busy: false, awaitingRead: false,
+        let items = lifecycleMenuItems(executeAccepted: true, refusals: nil, paused: true, busy: false, awaitingRead: false,
                                        hold: .revokeUnconfirmed(resumeOwed: true), note: nil)
         XCTAssertEqual(items, [.note(LifecycleHold.revokeUnconfirmed(resumeOwed: true).message), .tryTurnOffAgain])
         XCTAssertFalse(items.contains(.pauseOrResume(resume: true)))
@@ -217,11 +225,11 @@ final class MenuCoreTests: XCTestCase {
     }
 
     func testHeldAcceptOffersCheckOrTurnOffNeverResume() {
-        let items = lifecycleMenuItems(executeAccepted: nil, paused: true, busy: false, awaitingRead: false,
+        let items = lifecycleMenuItems(executeAccepted: nil, refusals: nil, paused: true, busy: false, awaitingRead: false,
                                        hold: .acceptUnverified(resumeOwed: true), note: nil)
         XCTAssertEqual(items, [.note(LifecycleHold.acceptUnverified(resumeOwed: true).message), .checkAgain, .turnOffInstead])
         // While a resolving action runs, nothing is clickable.
-        let busy = lifecycleMenuItems(executeAccepted: nil, paused: true, busy: true, awaitingRead: false,
+        let busy = lifecycleMenuItems(executeAccepted: nil, refusals: nil, paused: true, busy: true, awaitingRead: false,
                                       hold: .acceptUnverified(resumeOwed: true), note: nil)
         XCTAssertEqual(busy.count, 1)
     }
@@ -260,7 +268,7 @@ final class MenuCoreTests: XCTestCase {
         f.failPause = false; f.paused = true
         // Status is healthy again and still shows the old permission: the menu
         // offers only the retry, never a plain Resume.
-        let items = lifecycleMenuItems(executeAccepted: true, paused: true, busy: false, awaitingRead: false,
+        let items = lifecycleMenuItems(executeAccepted: true, refusals: nil, paused: true, busy: false, awaitingRead: false,
                                        hold: hold, note: nil)
         XCTAssertEqual(items, [.note(LifecycleHold.revokeUnconfirmed(resumeOwed: true).message), .tryTurnOffAgain])
         XCTAssertEqual(f.accepted, f.contract)
@@ -283,7 +291,7 @@ final class MenuCoreTests: XCTestCase {
     func testCheckAgainResumesOnlyOnAReadableStatus() {
         let f = FakeCompanion(paused: true, accepted: "darwin-process-group-preview-v1")
         f.failStatusAfterChange = true
-        _ = f.run(["execute-lifecycle", "--accept-contract", f.contract]) // status now unreadable
+        _ = f.run(["execute-lifecycle", "--accept-contract", f.contract, "--paired-residents"]) // status now unreadable
         XCTAssertEqual(resolveHold(.acceptUnverified(resumeOwed: true), turnOff: false, run: f.run),
                        .acceptUnverified(resumeOwed: true))
         XCTAssertFalse(f.calls.contains(["resume"]))
@@ -306,17 +314,60 @@ final class MenuCoreTests: XCTestCase {
         let outcome = setExecuteLifecycle(allow: false, run: f.run)
         XCTAssertEqual(outcome, .changedButPaused)
         XCTAssertNil(outcome.hold)
-        let items = lifecycleMenuItems(executeAccepted: false, paused: true, busy: false, awaitingRead: false,
+        let items = lifecycleMenuItems(executeAccepted: false, refusals: nil, paused: true, busy: false, awaitingRead: false,
                                        hold: outcome.hold, note: lifecycleMessage(outcome, allow: false))
-        XCTAssertEqual(items, [.runCommands(checked: false, enabled: true),
+        XCTAssertEqual(items, [.runCommands(checked: false, partly: false, enabled: true),
                                .note("Commands off, but the companion is paused"),
                                .pauseOrResume(resume: true)])
     }
 
     func testTheOldSnapshotDrivesNothingUntilAFreshRead() {
-        let items = lifecycleMenuItems(executeAccepted: false, paused: false, busy: false, awaitingRead: true,
+        let items = lifecycleMenuItems(executeAccepted: false, refusals: nil, paused: false, busy: false, awaitingRead: true,
                                        hold: nil, note: nil)
-        XCTAssertEqual(items, [.runCommands(checked: false, enabled: false)])
+        XCTAssertEqual(items, [.runCommands(checked: false, partly: false, enabled: false)])
+    }
+
+    func testASwitchThatIsOnSaysWhoItStillRefuses() {
+        func items(_ refused: Int, _ total: Int, accepted: Bool = true, busy: Bool = false) -> [LifecycleMenuItem] {
+            lifecycleMenuItems(executeAccepted: accepted, refusals: CommandRefusals(refused: refused, total: total),
+                               paused: nil, busy: busy, awaitingRead: false, hold: nil, note: nil)
+        }
+        XCTAssertEqual(items(3, 3), [.runCommands(checked: true, partly: true, enabled: true),
+                                     .note("On, but none of the 3 residents here can use it yet"), .allowEveryone])
+        XCTAssertEqual(items(1, 3)[1], .note("On, but 1 of the 3 residents here can't use it"))
+        XCTAssertEqual(items(1, 1)[1], .note("On, but the resident here still can't use it"))
+        // Nobody refused, or the switch is off: just the switch.
+        XCTAssertEqual(items(0, 3), [.runCommands(checked: true, partly: false, enabled: true)])
+        XCTAssertEqual(items(3, 3, accepted: false), [.runCommands(checked: false, partly: false, enabled: true)])
+        // Nothing to click while a change runs.
+        XCTAssertEqual(items(3, 3, busy: true), [.runCommands(checked: true, partly: true, enabled: false)])
+    }
+
+    func testAllowingEveryoneWhenTheSwitchIsAlreadyOn() {
+        let on = "darwin-process-group-preview-v1"
+        let f = FakeCompanion(paused: false, accepted: on, residents: [false, false, true])
+        XCTAssertEqual(setExecuteLifecycle(allow: true, run: f.run), .done)
+        XCTAssertEqual(f.residents, [true, true, true])
+        XCTAssertEqual(f.paused, false)
+        // The contract was accepted before, so it can't be what confirms this.
+        let g = FakeCompanion(paused: false, accepted: on, residents: [false, true])
+        g.failChange = true
+        XCTAssertEqual(setExecuteLifecycle(allow: true, run: g.run), .notChanged)
+        XCTAssertEqual(g.paused, false)
+        let h = FakeCompanion(paused: true, accepted: on, residents: [false])
+        XCTAssertEqual(resolveHold(.acceptUnverified(resumeOwed: true), turnOff: false, run: h.run), .notChanged)
+    }
+
+    func testRefusalsAreReadFromTheCompanionsOwnList() {
+        let failed = CLIResult(outcome: .exited(1), output: Data(), truncated: false)
+        func refusals(_ json: String) -> CommandRefusals? {
+            let status = CLIResult(outcome: .exited(0), output: Data(json.utf8), truncated: false)
+            return makeSnapshot(status: status, desktop: failed, clock: DateFormatter()).commandRefusals
+        }
+        XCTAssertEqual(refusals(#"{"ceiling":{"residents":[{"id":"a","execute":true},{"id":"b","execute":false}]}}"#),
+                       CommandRefusals(refused: 1, total: 2))
+        XCTAssertEqual(refusals(#"{"ceiling":{"residents":null}}"#), CommandRefusals(refused: 0, total: 0))
+        XCTAssertNil(refusals(#"{"paused":false}"#))
     }
 
     func testHoldSurvivesARestart() {

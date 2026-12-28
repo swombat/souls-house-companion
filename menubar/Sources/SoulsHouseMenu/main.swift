@@ -415,20 +415,23 @@ final class Menu: NSObject, NSMenuDelegate {
         // Run commands switch is per resident; this is the local opt-in that
         // the companion checks before running anything. What is offered is
         // decided in MenuCore (lifecycleMenuItems) so it can be tested.
-        let items = lifecycleMenuItems(executeAccepted: snapshot.executeAccepted, paused: snapshot.paused,
+        let items = lifecycleMenuItems(executeAccepted: snapshot.executeAccepted,
+                                       refusals: snapshot.commandRefusals, paused: snapshot.paused,
                                        busy: inProgress != nil, awaitingRead: awaitingRead,
                                        hold: hold, note: lifecycleNote)
         for entry in items {
             switch entry {
-            case let .runCommands(checked, enabled):
+            case let .runCommands(checked, partly, enabled):
                 let i = NSMenuItem(title: entry.title, action: enabled ? #selector(toggleRunCommands) : nil,
                                    keyEquivalent: "")
                 i.target = self
-                i.state = checked ? .on : .off
+                i.state = partly ? .mixed : (checked ? .on : .off)
                 i.isEnabled = enabled
                 menu.addItem(i)
             case .note:
                 menu.addItem(disabled(entry.title))
+            case .allowEveryone:
+                menu.addItem(action(entry.title, #selector(allowEveryone)))
             case .tryTurnOffAgain, .turnOffInstead:
                 menu.addItem(action(entry.title, #selector(resolveByTurningOff)))
             case .checkAgain:
@@ -569,6 +572,12 @@ final class Menu: NSObject, NSMenuDelegate {
         runLifecycle(allow ? "Allowing commands" : "Turning commands off", allow: allow) { run in
             setExecuteLifecycle(allow: allow, run: run)
         }
+    }
+
+    /// The switch is on but someone on this Mac's list is refused.
+    @objc func allowEveryone() {
+        guard hold == nil, confirmRunCommands() else { return }
+        runLifecycle("Allowing commands", allow: true) { run in setExecuteLifecycle(allow: true, run: run) }
     }
 
     @objc func resolveByTurningOff() {

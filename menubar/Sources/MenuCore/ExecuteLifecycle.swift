@@ -86,6 +86,44 @@ public enum LifecycleHold: Equatable {
     }
 }
 
+/// How many residents on this Mac's own list may not run commands. The switch
+/// is one permission for the whole Mac, and each listed resident also has
+/// their own: pairing writes it off, and turning the switch on sets it. They
+/// can disagree. The first version of the switch (#33) left the residents'
+/// own setting alone, the Terminal recipe still does, and an owner can refuse
+/// someone with `policy apply`.
+public struct CommandRefusals: Equatable {
+    public let refused: Int
+    public let total: Int
+
+    public init(refused: Int, total: Int) {
+        self.refused = refused
+        self.total = total
+    }
+
+    /// Reads `ceiling.residents` from `status --json`. Nil when it isn't
+    /// there. A list with nobody on it is `null` in that JSON.
+    init?(status: [String: Any]) {
+        guard let ceiling = status["ceiling"] as? [String: Any], let list = ceiling["residents"] else { return nil }
+        if list is NSNull {
+            self.init(refused: 0, total: 0)
+            return
+        }
+        guard let residents = list as? [[String: Any]] else { return nil }
+        self.init(refused: residents.filter { ($0["execute"] as? Bool) != true }.count, total: residents.count)
+    }
+
+    /// The line under a switch that is on, or nil when it refuses nobody.
+    var message: String? {
+        guard refused > 0 else { return nil }
+        if refused == total {
+            return total == 1 ? "On, but the resident here still can't use it"
+                              : "On, but none of the \(total) residents here can use it yet"
+        }
+        return "On, but \(refused) of the \(total) residents here can't use it"
+    }
+}
+
 /// Turns the Mac's local run-commands opt-in on or off without Terminal.
 ///
 /// Accepting or revoking needs the companion's state lock, which the running
@@ -115,13 +153,17 @@ public func setExecuteLifecycle(allow: Bool, resumeOwed: Bool = false,
     // (or clears) commands for the residents paired to this Mac.
     _ = run(allow ? ["execute-lifecycle", "--accept-contract", contract, "--paired-residents"]
                   : ["execute-lifecycle", "--revoke", "--paired-residents"])
-    let accepted = readAccepted(run)
+    let after = readBack(run)
     let confirmed: Bool
     if allow {
-        guard let accepted else { return .acceptUnverified(resumeOwed: resumeAfter) }
-        confirmed = accepted == contract
+        guard let allowed = after.flatMap({ isAllowed($0, contract: contract) }) else {
+            return .acceptUnverified(resumeOwed: resumeAfter)
+        }
+        confirmed = allowed
     } else {
-        guard accepted == "" else { return .revokeUnconfirmed(resumeOwed: resumeAfter) }
+        guard let after, after["accepted_execute_lifecycle"] as? String == "" else {
+            return .revokeUnconfirmed(resumeOwed: resumeAfter)
+        }
         confirmed = true
     }
     return finish(confirmed: confirmed, resume: resumeAfter, run: run)
@@ -133,10 +175,10 @@ public func checkAcceptAgain(resumeOwed: Bool, run: ([String]) -> CLIResult) -> 
     let st = run(["status", "--json"])
     guard st.succeeded, let o = object(st.output),
           let contract = o["execute_lifecycle"] as? String, !contract.isEmpty,
-          let accepted = o["accepted_execute_lifecycle"] as? String else {
+          let allowed = isAllowed(o, contract: contract) else {
         return .acceptUnverified(resumeOwed: resumeOwed)
     }
-    return finish(confirmed: accepted == contract, resume: resumeOwed, run: run)
+    return finish(confirmed: allowed, resume: resumeOwed, run: run)
 }
 
 /// Resolves a hold the way the owner chose from the menu. A hold ends only on
@@ -153,10 +195,20 @@ public func resolveHold(_ hold: LifecycleHold, turnOff: Bool, run: ([String]) ->
     }
 }
 
-private func readAccepted(_ run: ([String]) -> CLIResult) -> String? {
+private func readBack(_ run: ([String]) -> CLIResult) -> [String: Any]? {
     let r = run(["status", "--json"])
-    guard r.succeeded, let o = object(r.output) else { return nil }
-    return o["accepted_execute_lifecycle"] as? String
+    guard r.succeeded else { return nil }
+    return object(r.output)
+}
+
+/// Whether allowing commands took effect: the contract is accepted and nobody
+/// on this Mac's list is still refused. The contract alone would call a
+/// failed change done whenever it had been accepted before. Nil when status
+/// can't say.
+private func isAllowed(_ status: [String: Any], contract: String) -> Bool? {
+    guard let accepted = status["accepted_execute_lifecycle"] as? String,
+          let refusals = CommandRefusals(status: status) else { return nil }
+    return accepted == contract && refusals.refused == 0
 }
 
 private func finish(confirmed: Bool, resume: Bool, run: ([String]) -> CLIResult) -> LifecycleChange {
@@ -186,8 +238,12 @@ public func lifecycleMessage(_ change: LifecycleChange, allow: Bool) -> String? 
 /// One entry in the run-commands part of the menu.
 public enum LifecycleMenuItem: Equatable {
     /// The "Let residents run commands on this Mac" switch.
-    case runCommands(checked: Bool, enabled: Bool)
+    /// `partly`: the switch is on, but someone on this Mac's list is refused.
+    case runCommands(checked: Bool, partly: Bool, enabled: Bool)
     case note(String)
+    /// Allow commands for everyone on this Mac's list, after the same question
+    /// the switch asks. Never done without it: the refusal may be deliberate.
+    case allowEveryone
     /// Retry turning commands off after a revoke that was not confirmed.
     case tryTurnOffAgain
     /// Read status again after an accept that could not be checked.
@@ -203,6 +259,7 @@ public extension LifecycleMenuItem {
         switch self {
         case .runCommands: return "Let residents run commands on this Mac"
         case let .note(text): return text
+        case .allowEveryone: return "Allow commands for everyone here…"
         case .tryTurnOffAgain: return "Try again to turn commands off"
         case .checkAgain: return "Check again"
         case .turnOffInstead: return "Turn commands off instead"
@@ -219,7 +276,7 @@ public extension LifecycleMenuItem {
 ///   pause item.
 /// - `hold`: an unresolved change; only the actions that resolve it are
 ///   offered, never an ordinary Resume.
-public func lifecycleMenuItems(executeAccepted: Bool?, paused: Bool?, busy: Bool, awaitingRead: Bool,
+public func lifecycleMenuItems(executeAccepted: Bool?, refusals: CommandRefusals?, paused: Bool?, busy: Bool, awaitingRead: Bool,
                                hold: LifecycleHold?, note: String?) -> [LifecycleMenuItem] {
     if let hold {
         var items: [LifecycleMenuItem] = [.note(hold.message)]
@@ -232,7 +289,10 @@ public func lifecycleMenuItems(executeAccepted: Bool?, paused: Bool?, busy: Bool
     }
     var items: [LifecycleMenuItem] = []
     if let executeAccepted {
-        items.append(.runCommands(checked: executeAccepted, enabled: !busy && !awaitingRead))
+        let refusal = executeAccepted ? refusals?.message : nil
+        let enabled = !busy && !awaitingRead
+        items.append(.runCommands(checked: executeAccepted, partly: refusal != nil, enabled: enabled))
+        if let refusal, enabled { items += [.note(refusal), .allowEveryone] }
     }
     if let note { items.append(.note(note)) }
     if !busy, !awaitingRead, let paused { items.append(.pauseOrResume(resume: paused)) }

@@ -212,7 +212,15 @@ confirmed revoke or a readable check ends it. That held state survives a
 restart of the menu. A pause that was already in place is kept. The house
 learns the result only as a display flag
 (`execute_lifecycle_accepted` on the ceiling report) so the Computers page can
-say when it is off; that flag grants nothing. From Terminal:
+say when it is off; that flag grants nothing.
+
+The switch can be on while someone on this Mac's own list is still refused: it
+was turned on by a version that didn't set each resident, or `policy apply`
+refuses them. The menu then shows a dash instead of a tick, says how many, and
+offers "Allow commands for everyone here…", which asks the same question as the
+switch.
+
+From Terminal:
 
 ```
 souls-house-companion pause
